@@ -74,14 +74,15 @@ test('native print menu and both shortcuts snapshot only the selected newest ema
 test('print button chooses the older email and includes only expanded quoted history', async ({ page }) => {
   await stubPrinting(page)
   await page.goto('/')
+  await page.locator('.inbox-earlier > summary').click()
   await page.getByRole('button', { name: 'Expand message from Ana Morales', exact: true }).click()
   const older = page.locator('[data-message-id="m0"]')
-  await older.locator('summary').click()
+  await older.locator('.dispatch-quoted-history summary').click()
   await older.getByRole('button', { name: 'Print this email', exact: true }).click()
   await expect(page.locator('#dispatch-email-print')).toHaveAttribute('data-message-id', 'm0')
   await expect(page.locator('#dispatch-email-print')).toContainText('September 3, 2026 at 7:30 AM')
   await expect(page.locator('#dispatch-email-print')).toContainText('Earlier message')
-  await expect(older.locator('details')).toHaveAttribute('open', '')
+  await expect(older.locator('details.dispatch-quoted-history')).toHaveAttribute('open', '')
   await expect(page.locator('#dispatch-email-print summary')).toHaveCount(0)
 })
 
@@ -150,6 +151,12 @@ async function stubAgent(page: import('@playwright/test').Page, bindings: Record
 }
 
 test.beforeEach(async ({ page }) => { await routeMailFixtures(page) })
+
+async function openInboxWithCodex(page: Page) {
+  await page.goto('/')
+  await page.locator('[data-panel=agent]').click()
+  await expect(page.locator('.dispatch-agent')).toBeVisible()
+}
 
 async function routeMailFixtures(page: Page) {
   // Unrouted calls fail as they do in CI, so a run never reaches the mail or agent service installed on this Mac.
@@ -243,35 +250,29 @@ async function checkpointInWindow(page: Page, key: string, revision: number, bod
 
 test('captures the public synthetic-mail screenshot', async ({ page }) => {
   test.skip(process.env.CAPTURE_PUBLIC_SCREENSHOT !== '1', 'Run only when refreshing the public README screenshot')
-  await stubAgent(page)
-  await page.route('http://127.0.0.1:8412/v1/models', route => route.fulfill({ json: {
-    defaults: { model: 'gpt-5.6-sol', effort: 'medium' },
-    rateLimitsError: null,
-    models: [
-      { id: 'gpt-5.6-sol', label: 'GPT-5.6 Sol', efforts: ['low', 'medium', 'high'], exhausted: false, resetsAt: null },
-    ],
+  const accounts = [
+    { id: 'work', name: 'Work', email: 'alex@work.example', connectorId: 'gmail' },
+    { id: 'home', name: 'Personal', email: 'alex@home.example', connectorId: 'gmail' },
+  ]
+  const rows = conversations.map((item, i) => ({
+    ...item, accountId: accounts[i]!.id, accountLabel: accounts[i]!.email, unread: i === 1,
+  }))
+  await page.route('**/v1/accounts', route => route.fulfill({ json: { accounts } }))
+  await page.route('**/v1/mailboxes/counts*', route => route.fulfill({ json: {
+    counts: { inbox: route.request().url().includes('account=work') ? 0 : 1, drafts: 0, spam: 0 },
   } }))
-  await page.route(/http:\/\/127\.0\.0\.1:8412\/v1\/threads\/[^/]+$/, route => (
-    route.request().method() === 'GET'
-      ? route.fulfill({ json: {
-        thread: { turns: [{ items: [{ type: 'agentMessage', text: 'The marina confirmed the berth for September 4. No reply is required.' }] }] },
-      } })
-      : route.fallback()
-  ))
+  await page.route('**/v1/conversations?*', route => route.fulfill({ json: { source: 'demo', conversations: rows } }))
+  await page.route('**/v1/conversations/t1*', route => route.fulfill({ json: { conversation: {
+    ...rows[0], source: 'demo', messages: [{
+      ...messages[0], accountId: 'work', source: 'demo', attachments: [],
+      body: { kind: 'plain-text', content: 'Hi Alex,\n\nYour berth is confirmed for September 4. Please call the marina office when you reach the harbour entrance. We will meet you at the pontoon.\n\nSee you soon,\nAna' },
+    }],
+  } } }))
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/')
-  await expect(page.getByRole('heading', { name: 'Opua berth confirmation' })).toBeVisible()
-  await page.evaluate(() => {
-    const state = document.querySelector<HTMLElement>('[data-agent-state-text]')
-    if (state) state.style.display = 'none'
-    const status = document.querySelector<HTMLElement>('[data-agent-status]')
-    if (status) {
-      status.dataset.status = 'Connected'
-      status.title = 'Connected'
-      status.setAttribute('aria-label', 'Connected')
-      status.style.background = 'var(--tblr-green)'
-    }
-  })
+  await expect(page.locator('[data-body]')).toContainText('Your berth is confirmed')
+  await expect(page.locator('[data-inbox-subtitle]')).toContainText('1 unread')
+  await page.evaluate(() => document.fonts.ready)
   const assets = resolve(import.meta.dirname, '../../../docs/assets')
   await mkdir(assets, { recursive: true })
   await page.screenshot({ path: resolve(assets, 'dispatch-screenshot.png') })
@@ -302,7 +303,7 @@ test('a sync heartbeat in an empty mailbox cannot close the active compose edito
 })
 
 test('renders the three-panel mail surface and sanitizes provider HTML', async ({ page }) => {
-  await page.goto('/')
+  await page.goto('/?layout=classic')
   await expect(page.getByRole('heading', { name: 'Inbox' })).toBeVisible()
   await expect(page.locator('.dispatch-toolbar')).toBeVisible()
   await expect(page.locator('.dispatch-titlebar')).toHaveCount(0)
@@ -341,7 +342,7 @@ test('opens folders from the toolbar popover and keeps the account scope in the 
   await page.locator('[data-folder-menu] [data-mailbox="sent"]').click()
   await expect(page.locator('[data-folder-menu]')).toBeHidden()
   await expect(page.getByRole('heading', { name: 'Sent' })).toBeVisible()
-  await expect(page.locator('.dispatch-toolbar').getByRole('combobox', { name: 'Gmail account' })).toBeVisible()
+  await expect(page.locator('.dispatch-toolbar .inbox-chips')).toBeVisible()
   await expect(page.locator('.dispatch-toolbar').getByRole('textbox', { name: 'Search mail' })).toBeVisible()
   await page.keyboard.press('Meta+k')
   await expect(page.getByRole('textbox', { name: 'Search mail' })).toBeFocused()
@@ -361,7 +362,7 @@ test('shows a live Tabler activity indicator while Codex is working', async ({ p
     }
     ;(window as any).EventSource = ActivityEvents
   })
-  await page.goto('/')
+  await openInboxWithCodex(page)
   await expect(page.locator('[data-agent-status]')).toHaveAttribute('data-status', 'Connected')
   await page.evaluate(() => (window as any).activityEvents.onmessage({ data: JSON.stringify({ method: 'turn/started', params: { turn: { id: 'activity-turn', status: 'inProgress' } } }) }))
   await expect(page.locator('[data-agent-activity]')).toBeVisible()
@@ -391,8 +392,8 @@ test('renders a connector-selected Gmail account without trusting list markup', 
   await page.route(/http:\/\/127\.0\.0\.1:8411\/v1\/conversations\/t1\?account=link-one/, (route) => route.fulfill({ json: { conversation: { ...hostile, source: 'gmail', messages: [{ ...messages[0]!, accountId: 'link-one', source: 'gmail', body: { kind: 'sanitized-html', content: '<p>Safe body</p>' }, attachments: [] }] } } }))
   await page.goto('/')
   await expect(page.locator('[data-mail-source]')).toHaveText(/^(Gmail connected|Gmail synced) · /)
-  await expect(page.getByRole('combobox', { name: 'Gmail account' })).toHaveValue('')
-  await expect(page.getByRole('combobox', { name: 'Gmail account' }).locator('option').first()).toHaveText('All inboxes (1)')
+  await expect(page.locator('[data-account]')).toHaveValue('')
+  await expect(page.locator('[data-account]').locator('option').first()).toHaveText('All inboxes (1)')
   await expect(page.locator('[data-message-list] img')).toHaveCount(0)
   expect(await page.evaluate(() => (window as Window & { attacked?: boolean }).attacked)).not.toBe(true)
 })
@@ -662,7 +663,7 @@ test('Dock badge shows unread Inbox conversations across all accounts', async ({
   await page.goto('/')
   const badgeCalls = () => page.evaluate(() => JSON.stringify((window as Window & { dockBadges?: Array<number | undefined> }).dockBadges))
   await expect.poll(badgeCalls).toContain('7')
-  await page.locator('[data-account]').selectOption('link-one')
+  await page.locator('.inbox-chips [data-scope=link-one]').click()
   await expect(page.locator('.dispatch-rail [data-mailbox-count="inbox"]')).toHaveText('2')
   await expect.poll(badgeCalls).toMatch(/7\]$/)
   globalUnread = 0
@@ -745,7 +746,7 @@ test('the reader labels only downloaded copies, not live Gmail messages', async 
   await expect(page.locator('[data-copy-status]')).toHaveAttribute('title', /Gmail is unavailable/)
 })
 
-test('previews a new compose draft with account, Cc, and Bcc before saving', async ({ page }) => {
+test('writes a new compose draft with account, Cc, and Bcc in one editor', async ({ page }) => {
   let draftRequest: unknown
   await page.unroute('http://127.0.0.1:8411/v1/accounts')
   await page.unroute('http://127.0.0.1:8411/v1/draft-saves')
@@ -759,7 +760,7 @@ test('previews a new compose draft with account, Cc, and Bcc before saving', asy
   })
   await page.goto('/')
   await page.getByRole('button', { name: 'Compose' }).click()
-  await expect(page.getByRole('heading', { name: 'New message' })).toBeVisible()
+  await expect(page.locator('[data-draft]')).toBeVisible()
   await expect(page.getByRole('combobox', { name: 'Draft account' })).toHaveValue('link-one')
   await page.getByRole('textbox', { name: 'Draft recipient' }).fill('client@example.com')
   await page.getByRole('button', { name: 'Add Cc', exact: true }).click()
@@ -771,10 +772,10 @@ test('previews a new compose draft with account, Cc, and Bcc before saving', asy
   await expect.poll(() => draftRequest).toEqual({ messageId: '', clientDraftId: expect.any(String), accountId: 'link-one', to: 'client@example.com', cc: 'cc@example.com', bcc: 'audit@example.com', subject: 'Project update', bodyMarkdown: 'Draft preview', attachments: [] })
 })
 
-test('sanitizes provider HTML in initial, refreshed, and saved draft previews', async ({ page }) => {
+test('sanitizes the single rich editor and makes no duplicate preview requests', async ({ page }) => {
   const summary = { ...conversations[0]!, id: 'link-one:t1', accountId: 'link-one', accountLabel: 'work@example.com' }
   const unsafeHtml = '<p>Draft preview</p><img src="x" onerror="window.__draftPreviewPwned=true"><a href="javascript:window.__draftPreviewPwned=true">unsafe link</a>'
-  const draft = { id: 'provider-draft', accountId: 'link-one', inReplyToMessageId: 'm1', to: [messages[0]!.sender], cc: '', bcc: '', subject: 'Re: Opua berth confirmation', bodyMarkdown: 'Provider body', bodyText: 'Provider body', bodyHtml: unsafeHtml, attachments: [], state: 'draft' }
+  const draft = { id: 'provider-draft', accountId: 'link-one', inReplyToMessageId: 'm1', to: [messages[0]!.sender], cc: '', bcc: '', subject: 'Re: Opua berth confirmation', bodyMarkdown: unsafeHtml, bodyText: 'Draft preview', bodyHtml: unsafeHtml, attachments: [], state: 'draft' }
   await stubGmailInbox(page, summary)
   await page.route('http://127.0.0.1:8411/v1/drafts/open', route => route.fulfill({ json: { draft } }))
   let previewRequests = 0
@@ -792,24 +793,23 @@ test('sanitizes provider HTML in initial, refreshed, and saved draft previews', 
   await page.goto('/')
   await page.getByRole('button', { name: 'Drafts', exact: true }).click()
   await page.locator('[data-conversation-id="link-one:t1"]').click()
-  await expect(page.getByRole('textbox', { name: 'Draft body' })).toHaveText('Provider body')
-  await page.getByRole('button', { name: 'Preview', exact: true }).click()
-  const preview = page.locator('[data-draft-preview]')
+  const editor = page.getByRole('textbox', { name: 'Draft body' })
+  await expect(editor).toContainText('Draft preview')
+  await expect(page.locator('[data-draft-preview]')).toHaveCount(0)
   const expectSanitized = async () => {
-    const result = await preview.evaluate(node => ({
+    const result = await editor.evaluate(node => ({
       onerror: node.querySelector('img')?.getAttribute('onerror') ?? null,
       href: node.querySelector('a')?.getAttribute('href') ?? null,
       executed: (window as unknown as { __draftPreviewPwned?: boolean }).__draftPreviewPwned ?? false,
     }))
     expect(result).toEqual({ onerror: null, href: null, executed: false })
   }
-  await expect(preview).toContainText('Draft preview')
   await expectSanitized()
 
-  await page.getByRole('textbox', { name: 'Draft body' }).fill('Edited provider body')
-  await expect.poll(() => previewRequests).toBe(1)
+  await editor.fill('Edited provider body')
   await expectSanitized()
   await expect.poll(() => saves, { timeout: 5000 }).toBe(1)
+  expect(previewRequests).toBe(0)
   await expectSanitized()
 })
 
@@ -925,7 +925,7 @@ test('picks Luna Reserve when Sol has hit its usage limit and sends it with the 
       ],
     } })
   })
-  await page.goto('/')
+  await openInboxWithCodex(page)
   await expect(page.locator('[data-connector]')).toHaveAttribute('title', 'No Gmail connector')
   await expect(page.locator('[data-connector]')).toHaveAttribute('data-ready', 'false')
   const toggle = page.locator('[data-model-toggle]')
@@ -963,7 +963,7 @@ test('picks Luna Reserve when Sol has hit its usage limit and sends it with the 
 })
 
 test('tells the user the model list needs Codex when the agent is down', async ({ page }) => {
-  await page.goto('/')
+  await openInboxWithCodex(page)
   await expect(page.locator('[data-agent-status]')).toHaveAttribute('data-status', 'Reconnecting')
   await expect(page.locator('[data-model-toggle]')).toHaveText('Model')
   await page.locator('[data-model-toggle]').click()
@@ -1186,7 +1186,8 @@ test('Dock badge follows accepted Mark Unread and Mark Read commands', async ({ 
 
 test('marks an unread Gmail conversation read after a 5 second selection dwell', async ({ page }) => {
   let command: unknown
-  await page.clock.install()
+  await page.clock.install({ time: new Date('2026-10-01T00:00:00Z') })
+  await page.clock.pauseAt(new Date('2026-10-01T00:00:01Z'))
   await page.unroute('http://127.0.0.1:8411/v1/accounts')
   await page.route('http://127.0.0.1:8411/v1/accounts', (route) => route.fulfill({ json: { accounts: [{ id: 'link-one', connectorId: 'gmail-app', name: 'Work', email: 'work@example.com' }] } }))
   const first = { ...conversations[0]!, accountId: 'link-one', accountLabel: 'work@example.com', unread: true }
@@ -1342,8 +1343,8 @@ test('makes unread conversation rows bolder and tinted', async ({ page }) => {
   const readRow = page.locator('[data-conversation-id="demo:t2"]')
   await expect(unread).toHaveClass(/dispatch-message-unread/)
   await expect(readRow).not.toHaveClass(/dispatch-message-unread/)
-  await expect(unread.locator('strong')).toHaveCSS('font-weight', '700')
-  await expect(readRow.locator('strong')).toHaveCSS('font-weight', /^(400|500)$/)
+  await expect(unread.locator('strong')).toHaveCSS('font-weight', '690')
+  await expect(readRow.locator('strong')).toHaveCSS('font-weight', '530')
   const unreadBg = await unread.evaluate((node) => getComputedStyle(node).backgroundColor)
   const readBg = await readRow.evaluate((node) => getComputedStyle(node).backgroundColor)
   expect(unreadBg).not.toBe(readBg)
@@ -1363,7 +1364,7 @@ test('edits, saves, and sends a Gmail draft from the middle panel', async ({ pag
   })
   await page.route('http://127.0.0.1:8411/v1/draft-sends', async (route) => {
     if (route.request().method() === 'GET') return route.fulfill({ json: { sends: [] } })
-    expect(route.request().postDataJSON()).toMatchObject({ to: 'ana@example.com', cc: 'manager@example.com', bcc: 'audit@example.com', bodyMarkdown: String.raw`\*\*Approved reply\*\*` })
+    expect(route.request().postDataJSON()).toMatchObject({ to: 'ana@example.com', cc: 'manager@example.com', bcc: 'audit@example.com', bodyMarkdown: String.raw`\*\*Approved reply\*\*` + '\n\n> Body' })
     sendCount += 1
     await route.fulfill({ json: { receipt: { id: 'receipt-1', draftId: 'draft-1', accountId: 'link-one', accountLabel: 'work@example.com', messageId: 'sent-1', status: 'accepted', requestedAt: '2026-09-08T01:00:00Z', detailsSource: 'draft', details: { to: ['ana@example.com'], cc: ['manager@example.com'], bcc: ['audit@example.com'], subject: 'Re: Opua berth confirmation', attachments: [] } } } })
   })
@@ -1385,7 +1386,7 @@ test('edits, saves, and sends a Gmail draft from the middle panel', async ({ pag
 })
 
 test('allows one, two, or three adjustable panels while keeping one visible', async ({ page }) => {
-  await page.goto('/')
+  await page.goto('/?layout=classic')
   const messagesToggle = page.getByRole('button', { name: 'Messages', exact: true })
   const emailToggle = page.getByRole('button', { name: 'Email', exact: true })
   const codexToggle = page.getByRole('button', { name: 'Codex', exact: true })
@@ -1443,7 +1444,7 @@ test('allows one, two, or three adjustable panels while keeping one visible', as
 })
 
 test('hiding Email lets Codex fill the right side and restores saved widths', async ({ page }) => {
-  await page.goto('/')
+  await page.goto('/?layout=classic')
   const agent = page.locator('.dispatch-agent')
   const savedWidth = (await agent.boundingBox())!.width
   await page.getByRole('button', { name: 'Email', exact: true }).click()
@@ -1475,7 +1476,7 @@ test('waits for the mail service at startup instead of flashing a request failur
     if (attempts <= 2) return route.abort('connectionrefused')
     return route.fulfill({ json: { accounts: [] } })
   })
-  await page.goto('/')
+  await page.goto('/?layout=classic')
   await expect(page.locator('[data-mail-source]')).toHaveText('Starting mail service…')
   await expect(page.locator('[data-mail-error]')).toBeHidden()
   await expect(page.locator('[data-conversation-id]').first()).toBeVisible()
@@ -1484,7 +1485,7 @@ test('waits for the mail service at startup instead of flashing a request failur
 })
 
 test('toolbar icon buttons are large enough to hit and the bar drags the native window', async ({ page }) => {
-  await page.goto('/')
+  await page.goto('/?layout=classic')
   const buttons = page.locator('.dispatch-toolbar .btn-icon:visible')
   expect(await buttons.count()).toBeGreaterThanOrEqual(6)
   for (const box of await buttons.evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect()))) {
@@ -1521,14 +1522,14 @@ test('a long sync label never widens the page past the window', async ({ page })
   expect(layout.header).toBeLessThanOrEqual(layout.inner)
   expect(layout.controls).toBeLessThanOrEqual(layout.inner - 4)
   expect(layout.agent).toBeLessThanOrEqual(layout.inner)
-  for (const name of ['Messages', 'Email', 'Codex']) await expect(page.getByRole('button', { name, exact: true })).toBeInViewport()
+  await expect(page.locator('[data-panel=agent]')).toBeInViewport()
   const compose = await page.getByRole('button', { name: 'Compose' }).boundingBox()
   const folder = await page.locator('[data-folder-toggle]').boundingBox()
   expect(compose!.x + compose!.width).toBeLessThanOrEqual(folder!.x)
 })
 
 test('dragging a divider past its minimum closes that panel', async ({ page }) => {
-  await page.goto('/')
+  await page.goto('/?layout=classic')
   const messagesPanel = page.getByRole('complementary', { name: 'Messages' })
   const agentPanel = page.getByRole('complementary', { name: 'Codex' })
   const divider = await page.locator('[data-divider="messages"]').boundingBox()
@@ -1554,7 +1555,7 @@ test('dragging a divider past its minimum closes that panel', async ({ page }) =
 })
 
 test('reflows pane content instead of overflowing when a divider narrows it', async ({ page }) => {
-  await page.goto('/')
+  await page.goto('/?layout=classic')
   await expect(page.locator('[data-conversation-id]').first()).toBeVisible()
   const divider = await page.locator('[data-divider="messages"]').boundingBox()
   expect(divider).not.toBeNull()
@@ -1587,7 +1588,7 @@ test('reflows pane content instead of overflowing when a divider narrows it', as
 
 test('uses one native Tabler pane at a time on mobile', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
-  await page.goto('/')
+  await page.goto('/?layout=classic')
   const messagesPanel = page.getByRole('complementary', { name: 'Messages' })
   const readerPanel = page.getByRole('main', { name: 'Selected email' })
   const agentPanel = page.getByRole('complementary', { name: 'Codex' })
@@ -1627,7 +1628,7 @@ test('restores structured Codex history as readable text', async ({ page }) => {
   } }))
   await page.route(/http:\/\/127\.0\.0\.1:8412\/v1\/events\?threadId=.*/, (route) => route.fulfill({ contentType: 'text/event-stream', body: '' }))
   await page.addInitScript(() => localStorage.setItem('dispatch.codex.threadId', 'thread-history'))
-  await page.goto('/')
+  await openInboxWithCodex(page)
   await expect(page.getByText('Summarize this thread.', { exact: true })).toBeVisible()
   await expect(page.getByText('Selected Gmail account link-one', { exact: false })).toHaveCount(0)
   await expect(page.getByText('Here is the summary.', { exact: true })).toBeVisible()
@@ -1691,7 +1692,7 @@ test('switches the Codex pane when the selected conversation changes', async ({ 
     turns.push(route.request().url())
     await route.fulfill({ status: 202, json: { accepted: true } })
   })
-  await page.goto('/')
+  await openInboxWithCodex(page)
   await expect(page.getByText('History for thread-t1')).toBeVisible()
   await page.locator('[data-conversation-id="demo:t2"]').click()
   await expect(page.getByText('History for thread-t2')).toBeVisible()
@@ -1720,7 +1721,7 @@ test('replaces a stale Codex binding cache from agent', async ({ page }) => {
     localStorage.setItem('dispatch.codex.threadId', 'thread-stale')
     localStorage.setItem('dispatch.codex.bindings.v1', JSON.stringify({ unbound: 'thread-stale' }))
   })
-  await page.goto('/')
+  await openInboxWithCodex(page)
   await expect(page.getByText('History for thread-agent')).toBeVisible()
   await expect.poll(() => page.evaluate(() => localStorage.getItem('dispatch.codex.threadId'))).toBe('thread-agent')
 })
@@ -1886,19 +1887,19 @@ test('collapses an unsent draft without losing edits and gives space back to the
   await page.getByRole('button', { name: 'Reply', exact: true }).click()
   const body = page.getByRole('textbox', { name: 'Draft body' })
   await body.fill('Keep these unsent words')
-  const before = await page.locator('[data-body]').boundingBox()
+  await expect(page.locator('[data-body]')).toBeHidden()
   await page.getByRole('button', { name: 'Collapse draft', exact: true }).click()
   await expect(page.getByText('Unsent draft', { exact: true })).toBeVisible()
   // Save state lives in the header, so it stays in view while the draft is collapsed.
   await expect(page.locator('[data-draft] .card-header [data-recovery-status]')).toBeAttached()
   await expect(body).toBeHidden()
-  await expect(page.getByRole('button', { name: 'Preview', exact: true })).toBeHidden()
+  await expect(page.getByRole('button', { name: 'Formatting', exact: true })).toBeHidden()
   await expect(page.locator('[data-send-draft]')).toBeHidden()
-  expect((await page.locator('[data-body]').boundingBox())!.height).toBeGreaterThan(before!.height)
+  await expect(page.locator('[data-body]')).toBeInViewport()
   const expand = page.getByRole('button', { name: 'Expand draft', exact: true })
   await expand.focus(); await page.keyboard.press('Enter')
-  await expect(body).toHaveText('Keep these unsent words')
-  await expect(page.getByRole('button', { name: 'Preview', exact: true })).toBeVisible()
+  await expect(body).toContainText('Keep these unsent words')
+  await expect(page.getByRole('button', { name: 'Formatting', exact: true })).toBeVisible()
 })
 
 for (const action of ['automatic', 'refresh', 'compose']) test(`failed message download recovers safely: ${action}`, async ({ page }) => {
@@ -2026,7 +2027,7 @@ test('a chat held by another Codex app offers Retry and Start new chat', async (
     if (body.replace === true) return route.fulfill({ json: { binding: { key: body, threadId: 'thread-fresh', created: true, replaced: true, detail: 'A new chat was started for this email.' } } })
     return route.fulfill({ status: 409, json: { error: 'codex_thread_busy', detail: 'thread thread-old already has an active writer', threadId: 'thread-old' } })
   })
-  await page.goto('/')
+  await openInboxWithCodex(page)
   await page.locator('[data-conversation-id="demo:t1"]').click()
   const card = page.locator('[data-thread-busy]')
   await expect(card).toBeVisible()
@@ -2107,7 +2108,7 @@ test('answers Codex approval requests without changing the request id type', asy
       'data: {"id":42,"method":"item/commandExecution/requestApproval","params":{"threadId":"thread-test","reason":"Read a local note"}}\n\n',
     ].join(''),
   }))
-  await page.goto('/')
+  await openInboxWithCodex(page)
   await expect(page.getByText('Approve command?')).toBeVisible()
   await page.getByRole('button', { name: 'Allow once' }).click()
   await expect.poll(() => approval).toEqual({ id: 42, result: { decision: 'accept' } })
@@ -2151,7 +2152,7 @@ test('forwards source message attachments and lists them on the draft', async ({
   await expect.poll(() => draftRequest?.attachments).toEqual([{ ...attachment, sourceMessageId: 'm1' }])
   await expect(page.getByLabel('Draft attachments')).toContainText('arrival.pdf')
   await page.getByRole('list', { name: 'Draft attachments' }).getByRole('button', { name: 'Preview arrival.pdf' }).click()
-  await expect(page.getByTitle('arrival.pdf')).toHaveAttribute('src', /\/v1\/messages\/m1\/attachments\/a1/)
+  await expect(page.getByTitle('arrival.pdf', { exact: true })).toHaveAttribute('src', /\/v1\/messages\/m1\/attachments\/a1/)
   await page.getByRole('button', { name: 'Open arrival.pdf' }).click()
   await expect.poll(() => opened).toContain('/v1/messages/m1/attachments/a1/open')
 })
@@ -2242,17 +2243,25 @@ test('opens a desktop attachment through mail instead of downloading it', async 
   const files = page.locator('[data-thread-files]')
   await files.getByRole('button', { name: 'Download attachments' }).click()
   await expect.poll(() => warmed).toEqual(['http://127.0.0.1:8411/v1/messages/m1/attachments/att-9/cache?filename=arrival.pdf&account=link-one'])
-  await page.getByRole('button', { name: 'arrival.pdf 12 KB' }).click()
+  await page.locator('[data-thread-files-toggle]').click()
+  await page.locator('.inbox-file .dispatch-thread-attachment').click()
   await expect.poll(() => opened).toEqual({
     method: 'POST',
     url: 'http://127.0.0.1:8411/v1/messages/m1/attachments/att-9/open?filename=arrival.pdf&account=link-one',
   })
+  await page.locator('[data-panel=agent]').click()
   await expect(page.getByText('Opened arrival.pdf')).toBeVisible()
+  await page.getByRole('button', { name: 'Close Codex' }).click()
   const preview = page.getByRole('button', { name: 'Preview arrival.pdf' })
   await preview.click()
   await expect(page.locator('iframe.dispatch-attachment-frame')).toHaveAttribute('src', 'http://127.0.0.1:8411/v1/messages/m1/attachments/att-9?filename=arrival.pdf&account=link-one')
   await preview.click()
   await expect(page.locator('iframe.dispatch-attachment-frame')).toHaveCount(0)
+  await page.route('**/messages/m1/attachments/att-9/open?*', route =>
+    route.fulfill({ status: 502, json: { error: 'attachment_open_failed', detail: 'File unavailable' } }))
+  await page.locator('.inbox-file .dispatch-thread-attachment').click()
+  await expect(page.locator('[data-mail-error]')).toContainText('Could not open arrival.pdf')
+  await expect(page.locator('.dispatch-agent')).toBeHidden()
 })
 
 test('shows image attachments inline from the mail cache', async ({ page }) => {
@@ -2276,7 +2285,7 @@ test('shows image attachments inline from the mail cache', async ({ page }) => {
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64')
   await page.route(/8411\/v1\/messages\/m1\/attachments\/img-[ab]\?/, (route) => route.fulfill({ body: png, contentType: 'image/png' }))
   await page.goto('/')
-  const images = page.locator('.dispatch-attachment-preview img')
+  const images = page.locator('.inbox-file img')
   await expect(images).toHaveCount(2)
   await expect(images.nth(1)).toHaveAttribute('src', 'http://127.0.0.1:8411/v1/messages/m1/attachments/img-b?filename=image.png&account=link-one')
   await expect.poll(() => images.nth(0).evaluate((node) => (node as HTMLImageElement).naturalWidth)).toBe(1)
@@ -2347,12 +2356,14 @@ test('keeps an unsaved reply visible when refreshing a partial thread fails', as
   await page.getByRole('button', { name: 'Reply', exact: true }).click()
   await expect(page.locator('[data-draft]')).toBeVisible()
   await page.locator('[data-draft-body]').fill('Unsaved reply remains visible')
+  await page.locator('[data-collapse-draft]').click()
   await page.getByRole('button', { name: 'Refresh thread' }).click()
   await expect.poll(() => Boolean(pendingRefresh)).toBe(true)
   await pendingRefresh!.fulfill({ status: 503, json: { error: 'temporary read failure' } })
   await expect(page.locator('[data-thread-completeness]')).toContainText('More messages could not be loaded')
   await expect(page.locator('[data-draft]')).toBeVisible()
-  await expect(page.locator('[data-draft-body]')).toHaveText('Unsaved reply remains visible')
+  await page.locator('[data-collapse-draft]').click()
+  await expect(page.locator('[data-draft-body]')).toContainText('Unsaved reply remains visible')
 })
 
 test('checks exact file identities and downloads thread attachments only on request', async ({ page }) => {
@@ -2490,14 +2501,14 @@ test('stale cached unread labels cannot reverse the toolbar or row styling', asy
   await page.goto('/')
   const row = page.locator('[data-conversation-id="demo:t1"]')
   await expect(page.getByRole('button', { name: 'Mark unread' })).toBeVisible()
-  await expect(row.locator('strong')).toHaveCSS('font-weight', '400')
+  await expect(row.locator('strong')).toHaveCSS('font-weight', '530')
   await page.getByRole('button', { name: 'Mark unread' }).click()
   await expect(row).toHaveClass(/dispatch-message-unread/)
-  await expect(row.locator('strong')).toHaveCSS('font-weight', '700')
-  await expect(row.locator('b')).toHaveCSS('font-weight', '700')
+  await expect(row.locator('strong')).toHaveCSS('font-weight', '690')
+  await expect(row.locator('b')).toHaveCSS('font-weight', '690')
   await expect(page.getByRole('button', { name: 'Mark read' })).toBeVisible()
   await row.click()
-  await expect(row.locator('strong')).toHaveCSS('font-weight', '700')
+  await expect(row.locator('strong')).toHaveCSS('font-weight', '690')
   expect(writes).toEqual([{ accountId: 'link-one', unread: true, messageIds: ['m1'] }])
 })
 
@@ -2515,16 +2526,17 @@ test('Mark as Unread from the row does not wait for a slow message body', async 
   await chooseThreadMenu(page, 'Mark as Unread')
   await expect.poll(() => command).toEqual({ accountId: 'link-one', unread: true, messageIds: [] })
   const row = page.locator('[data-conversation-id="demo:t1"]')
-  await expect(row.locator('strong')).toHaveCSS('font-weight', '700')
-  await expect(row.locator('b')).toHaveCSS('font-weight', '700')
+  await expect(row.locator('strong')).toHaveCSS('font-weight', '690')
+  await expect(row.locator('b')).toHaveCSS('font-weight', '690')
   await pendingBody!.fulfill({ json: { conversation: { ...summary, source: 'gmail', messages: [{ ...messages[0]!, accountId: 'link-one', unread: false, source: 'gmail', body: { kind: 'plain-text', content: 'Late body' }, attachments: [] }] } } })
   await expect(page.getByText('Late body', { exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Mark read' })).toBeVisible()
-  await expect(row.locator('strong')).toHaveCSS('font-weight', '700')
+  await expect(row.locator('strong')).toHaveCSS('font-weight', '690')
 })
 
 test('marks an explicitly unread thread read after reselecting it for 5 seconds', async ({ page }) => {
-  await page.clock.install()
+  await page.clock.install({ time: new Date('2026-10-01T00:00:00Z') })
+  await page.clock.pauseAt(new Date('2026-10-01T00:00:01Z'))
   await page.addInitScript(() => localStorage.setItem('dispatch.manually-unread.v1', JSON.stringify(['demo:t1'])))
   await page.unroute('http://127.0.0.1:8411/v1/accounts')
   await page.unroute(/http:\/\/127\.0\.0\.1:8411\/v1\/conversations\?state=(all|read|unread)/)
@@ -2627,7 +2639,7 @@ test('does not start the read dwell from a thread-row right-click', async ({ pag
 })
 
 test('puts the reader subject on its own row above the actions', async ({ page }) => {
-  await page.goto('/')
+  await page.goto('/?layout=classic')
   const subject = page.locator('[data-subject]')
   const reply = page.getByRole('button', { name: 'Reply', exact: true })
   await expect(subject).toHaveText('Opua berth confirmation')
@@ -2645,7 +2657,7 @@ test('puts the reader subject on its own row above the actions', async ({ page }
 })
 
 test('reader actions share one icon-over-label treatment', async ({ page }) => {
-  await page.goto('/')
+  await page.goto('/?layout=classic')
   await page.locator('[data-conversation-id="demo:t1"]').click()
   const actions = page.locator('.dispatch-reader-toolbar .dispatch-reader-action:visible')
   await expect(actions).toHaveCount(8)
@@ -2665,27 +2677,32 @@ test('a narrow reader keeps every toolbar action inside the pane', async ({ page
   await page.locator('[data-conversation-id="demo:t1"]').click()
   const pane = await page.locator('.dispatch-reader').boundingBox()
   const boxes = await page.locator('.dispatch-reader-toolbar .dispatch-reader-action:visible').evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect()))
-  expect(boxes.length).toBe(8)
+  expect(boxes.length).toBe(6)
   for (const box of boxes) {
     expect(box.right).toBeLessThanOrEqual(pane!.x + pane!.width + 0.5)
     expect(box.left).toBeGreaterThanOrEqual(pane!.x - 0.5)
   }
+  await page.locator('[data-reader-more]').click()
   await expect(page.locator('[data-ask]')).toBeInViewport()
+  await expect(page.locator('[data-spam]')).toBeInViewport()
 })
 
 test('a wide HTML email scrolls inside its card instead of being clipped', async ({ page }) => {
   await page.route(/http:\/\/127\.0\.0\.1:8411\/v1\/conversations\/t2/, (route) => {
     if (route.request().url().includes('/actions') || route.request().url().includes('/read-state')) return route.fallback()
-    const wide = '<table style="width:1400px"><tr><td style="width:1400px;white-space:nowrap">Our records show that a payment for your subscription was not completed and this sentence keeps going well past the pane.</td></tr></table>'
+    // A table can shrink to fit the reader. Give the cell a fixed minimum independent of the runner's font metrics.
+    const wide = '<table><tr><td style="min-width:1400px">Wide subscription statement</td></tr></table>'
     return route.fulfill({ json: { conversation: { ...conversations[1]!, source: 'demo', messages: [{ ...messages[1]!, source: 'demo', body: { kind: 'sanitized-html', content: wide }, attachments: [] }] } } })
   })
   await page.goto('/')
   await page.locator('[data-conversation-id="demo:t2"]').click()
-  const content = page.locator('.dispatch-thread-content').first()
+  const content = page.locator('.dispatch-thread-content').filter({ hasText: 'Wide subscription statement' })
   await expect(content).toBeVisible()
   const metrics = await content.evaluate((node) => ({ scrollWidth: node.scrollWidth, clientWidth: node.clientWidth, overflowX: getComputedStyle(node).overflowX }))
   expect(metrics.overflowX).toBe('auto')
   expect(metrics.scrollWidth).toBeGreaterThan(metrics.clientWidth)
+  await content.evaluate(node => { node.scrollLeft = 100 })
+  await expect.poll(() => content.evaluate(node => node.scrollLeft)).toBeGreaterThan(0)
   const reader = await page.locator('.dispatch-reader').evaluate((node) => ({ scrollWidth: node.scrollWidth, clientWidth: node.clientWidth }))
   expect(reader.scrollWidth).toBeLessThanOrEqual(reader.clientWidth + 1)
 })
@@ -2791,7 +2808,7 @@ test('answers a connector permission prompt with one click', async ({ page }) =>
       'data: {"id":7,"method":"mcpServer/elicitation/request","params":{"threadId":"thread-test","message":"Allow Gmail to run tool \\"gmail.update_draft\\"?","requestedSchema":{"type":"object","properties":{}}}}\n\n',
     ].join(''),
   }))
-  await page.goto('/')
+  await openInboxWithCodex(page)
   await expect(page.getByText('Allow this connector action?')).toBeVisible()
   await expect(page.getByText('Allow Gmail to run tool "gmail.update_draft"?')).toBeVisible()
   await expect(page.locator('.dispatch-request-json')).toHaveCount(0)
@@ -2862,7 +2879,7 @@ test('clears an earlier thread attachment before asking about another account', 
   await page.route(/8411\/v1\/conversations\/t2/, route => route.fulfill({ json: { conversation: { ...conversations[1], accountId: 'account-B', source: 'gmail', messages: [{ ...messages[1], accountId: 'account-B', source: 'gmail', body: { kind: 'plain-text', content: 'Hello from B' }, attachments: [] }] } } }))
   await page.route(/8411\/v1\/messages\/.+\/attachments\/.+/,route=>route.fulfill({json:{opened:true,cached:true}}))
   await page.route(/8412\/v1\/threads\/.+\/turns/,async route=>{sent=route.request().postDataJSON();await route.fulfill({json:{turn:{id:'turn-1'}}})})
-  await page.goto('/')
+  await openInboxWithCodex(page)
   await page.getByRole('button',{name:'PDF only-in-A.pdf 1 KB',exact:true}).click()
   await page.locator('[data-conversation-id="demo:t2"]').click()
   await expect(page.locator('[data-body]')).toContainText('Hello')
@@ -2889,7 +2906,7 @@ test('keeps local draft edits when an AI completion refresh returns late', async
   await page.route('http://127.0.0.1:8411/v1/drafts',route=>route.fulfill({json:{draft}}))
   let pending:any
   await page.route(/8411\/v1\/drafts\/audit-draft/,async route=>{if(route.request().method()==='GET'){pending=route;return new Promise(()=>{})}return route.fulfill({json:{draft}})})
-  await page.goto('/')
+  await openInboxWithCodex(page)
   await expect(page.getByText('History for thread-conversation%3Ademo%3At1', { exact: true })).toBeVisible()
   await expect(page.locator('[data-agent-status]')).toHaveAttribute('data-status', 'Connected')
   await page.getByRole('button',{name:'Reply',exact:true}).click()
@@ -2916,7 +2933,7 @@ for (const intervening of ['edit', 'switch', 'none'] as const) {
     const draft = { id: 'new-ai-draft', accountId: 'account-A', inReplyToMessageId: 'm1', to: [messages[0]!.sender], subject: 'AI draft', bodyMarkdown: 'AI saved text', bodyHtml: '<p>AI saved text</p>', bodyText: 'AI saved text', attachments: [], state: 'draft' }
     let pending: import('@playwright/test').Route | undefined
     await page.route(/8411\/v1\/drafts\/new-ai-draft/, async (route) => { pending = route; await new Promise(() => {}) })
-    await page.goto('/')
+    await openInboxWithCodex(page)
     await expect(page.getByText('History for thread-conversation%3Ademo%3At1', { exact: true })).toBeVisible()
     await expect(page.locator('[data-agent-status]')).toHaveAttribute('data-status', 'Connected')
     if (intervening === 'edit') await page.getByRole('button', { name: 'Reply', exact: true }).click()
@@ -2980,7 +2997,7 @@ test('natural-language search renders a selectable source list and highlights th
   const older = { ...messages[0]!, id: 'old-hit', threadId: 'outside-thread', accountId: 'account-A', source: 'gmail', unread: false, receivedAt: '2026-09-02T08:00:00Z', body: { kind: 'sanitized-html', content: '<p>We agreed to <strong>September</strong> delivery.</p>' }, attachments: [] }
   await page.route(/8411\/v1\/conversations\/outside-thread/, route => route.fulfill({ json: { conversation: { ...summary, source: 'gmail', messages: [{ ...older, id: 'new-hit', receivedAt: '2026-09-03T08:00:00Z', body: { kind: 'plain-text', content: 'Thanks, noted.' } }, older] } } }))
   await page.route('http://127.0.0.1:8411/v1/sync', route => route.fulfill({ json: { sync: { state: 'ready', completedAt: '2026-09-08T08:00:00Z' } } }))
-  await page.goto('/')
+  await openInboxWithCodex(page)
   await expect(page.getByText('History for thread-conversation%3Ademo%3At1', { exact: true })).toBeVisible()
   await page.getByRole('textbox', { name: 'Search mail' }).fill('Find the email where we agreed to September delivery')
   await page.getByRole('textbox', { name: 'Search mail' }).press('Enter')
@@ -3014,7 +3031,7 @@ test('a superseded search cannot replace newer results and empty results are exp
   await searchEvents(page)
   const prompts: string[] = []
   await page.route(/8412\/v1\/threads\/.+\/turns/, async route => { prompts.push(route.request().postDataJSON().text); await route.fulfill({ json: { turn: { id: 'search-turn' } } }) })
-  await page.goto('/')
+  await openInboxWithCodex(page)
   await expect(page.getByText('History for thread-conversation%3Ademo%3At1', { exact: true })).toBeVisible()
   const input = page.getByRole('textbox', { name: 'Search mail' })
   await input.fill('first search'); await input.press('Enter')
@@ -3032,7 +3049,7 @@ test('a superseded search cannot replace newer results and empty results are exp
 
 test('a search requested in ordinary Codex chat can also publish the mail list', async ({ page }) => {
   await searchEvents(page)
-  await page.goto('/')
+  await openInboxWithCodex(page)
   await expect(page.getByText('History for thread-conversation%3Ademo%3At1', { exact: true })).toBeVisible()
   await publishSearch(page, { query: 'Related correspondence', results: [] })
   await expect(page.locator('[data-search-summary]')).toHaveText('0 matching threads · Codex search')
@@ -3065,11 +3082,9 @@ test('shows a local-only draft as a draft, not as an unread thread with another 
   await expect(page.locator('[data-account-dot]')).toBeHidden()
   // A draft with no thread above it has no thread to reply to, forward, or mark read.
   for (const control of ['[data-read-state]', '[data-reply]', '[data-reply-all]', '[data-forward]']) await expect(page.locator(control)).toBeHidden()
-  await expect(page.locator('[data-draft] .card-header [data-recovery-status]')).toBeVisible()
-  // The rendered preview is on request, not a second copy of the message.
-  await expect(page.locator('[data-draft-preview]')).toBeHidden()
-  await page.getByRole('button', { name: 'Preview', exact: true }).click()
-  await expect(page.locator('[data-draft-preview]')).toBeVisible()
+  await expect(page.locator('[data-draft] .card-footer [data-recovery-status]')).toBeVisible()
+  // The rich editor is the only writing surface.
+  await expect(page.locator('[data-draft-preview]')).toHaveCount(0)
   await page.getByRole('button', { name: 'Inbox', exact: true }).click()
   await page.locator('[data-conversation-id]').first().click()
   await expect(page.locator('[data-reply]')).toBeVisible()
@@ -3458,7 +3473,7 @@ test('reads downloaded mail with a visible timestamp and blocks remote images', 
 })
 
 test('trial sidebar and density persist while utilities stay out of mailbox navigation', async ({ page }) => {
-  await page.goto('/')
+  await page.goto('/?layout=classic')
   await expect(page.getByRole('navigation', { name: 'Mail folders' })).toBeVisible()
   await expect(page.locator('.dispatch-rail')).toHaveAttribute('data-style', 'compact')
   await expect(page.locator('.dispatch-message small').first()).toBeHidden()
@@ -3564,12 +3579,13 @@ for (const action of ['reply', 'forward']) test(`${action} opens before Gmail re
   await expect(page.locator('[data-draft-body]')).toBeVisible()
   await expect.poll(() => Boolean(pending)).toBe(true)
   await page.locator('[data-draft-body]').fill('My immediate edit')
+  await page.locator('[data-collapse-draft]').click()
   await page.locator(`[data-${action}]`).click()
   expect(creates).toBe(1)
-  await expect(page.locator('[data-draft-body]')).toHaveText('My immediate edit')
+  await expect(page.locator('[data-draft-body]')).toContainText('My immediate edit')
   await pending!.fulfill({ status: 202, json: { draft } })
-  await expect(page.locator('[data-draft-body]')).toHaveText('My immediate edit')
-  await expect.poll(() => updates.at(-1)?.bodyMarkdown).toBe('My immediate edit')
+  await expect(page.locator('[data-draft-body]')).toContainText('My immediate edit')
+  await expect.poll(() => updates.at(-1)?.bodyMarkdown).toBe(action === 'reply' ? 'My immediate edit\n\n> Original' : 'My immediate edit')
   await expect(page.locator('[data-recovery-open]')).toBeHidden()
 })
 
@@ -3607,7 +3623,7 @@ for (const action of ['reply', 'forward'] as const) test(`${action} reuses its l
   await page.getByRole('button', { name: 'Collapse draft', exact: true }).click()
   await page.locator(`[data-${action}]`).click()
   await expect(page.getByRole('textbox', { name: 'Draft body' })).toBeVisible()
-  await expect(page.getByRole('textbox', { name: 'Draft body' })).toHaveText(`My pending ${action} edit`)
+  await expect(page.getByRole('textbox', { name: 'Draft body' })).toContainText(`My pending ${action} edit`)
   if (action === 'forward') await expect(page.getByRole('textbox', { name: 'Draft subject' })).toHaveValue('Edited forwarded subject')
   expect(creates).toHaveLength(1)
   expect((await localRecovery(page)).find(record => record.gmailDraftId === queuedId)?.key).toBe(recoveryKey)
@@ -3645,12 +3661,13 @@ test('Reply all changes recipients on the pending reply without replacing its ed
   expect(recoveryKey).toBeTruthy()
 
   const priorUpdates = updates.length
+  await page.locator('[data-collapse-draft]').click()
   await page.locator('[data-reply-all]').click()
-  await expect(page.locator('[data-draft-body]')).toHaveText('Keep my manual reply text')
+  await expect(page.locator('[data-draft-body]')).toContainText('Keep my manual reply text')
   await expect(page.getByLabel('Draft attachments')).toContainText('notes.txt')
   await expect.poll(() => updates.length).toBeGreaterThan(priorUpdates)
   expect(creates).toHaveLength(1)
-  expect(updates.at(-1)).toMatchObject({ draftId: 'queued-reply-mode', cc: 'cara@example.com', bodyMarkdown: 'Keep my manual reply text' })
+  expect(updates.at(-1)).toMatchObject({ draftId: 'queued-reply-mode', cc: 'cara@example.com', bodyMarkdown: 'Keep my manual reply text\n\n> Original' })
   expect(String(updates.at(-1)?.to)).toContain('blake@example.com')
   expect(updates.at(-1)?.clientDraftId).toBeTruthy()
 })
@@ -3667,7 +3684,7 @@ test('switching away from a pending reply keeps its recovery identity without re
   await pending!.fulfill({ status: 202, json: { draft: { id: 'late-reply', accountId: 'one', inReplyToMessageId: 'm1', to: [], cc: '', bcc: '', subject: 'Reply', bodyMarkdown: 'Original', bodyText: 'Original', bodyHtml: '', attachments: [], state: 'draft' } } })
   await expect.poll(async () => (await localRecovery(page))[0]?.gmailDraftId).toBe('late-reply')
   await expect(page.locator('[data-subject]')).toHaveText('Services agreement')
-  expect((await localRecovery(page))[0]?.bodyMarkdown).toBe('Keep my unsaved words')
+  expect((await localRecovery(page))[0]?.bodyMarkdown).toBe('Keep my unsaved words\n\n> Original')
 })
 
 test('Word mail shows new paragraphs normally and folds only the actual quote', async ({ page }) => {
@@ -3723,7 +3740,7 @@ test('clears the previous chat immediately while the next email body loads', asy
     await delayed
     await route.fulfill({ json: { conversation: { ...conversations[1], source: 'demo', messages: [{ ...messages[1], source: 'demo', body: { kind: 'plain-text', content: 'B' }, attachments: [] }] } } })
   })
-  await page.goto('/')
+  await openInboxWithCodex(page)
   await expect(page.getByText('History for only-A')).toBeVisible()
   await page.getByRole('textbox', { name: 'Ask Codex' }).fill('Unsent question for A')
   await page.locator('[data-conversation-id="demo:t2"]').click()
@@ -3745,7 +3762,7 @@ test('failed email binding never shows general or previous chat during reconnect
       await route.fulfill({ status: 502, json: { error: 'codex_binding_failed', detail: 'The selected task is archived' } })
     } else await route.fulfill({ json: { binding: { key, threadId: key.gmailThreadId === 't1' ? 'only-A' : 'general', created: false, replaced: false } } })
   })
-  await page.goto('/')
+  await openInboxWithCodex(page)
   await expect(page.getByText('History for only-A')).toBeVisible()
   keys.length = 0
   await page.locator('[data-conversation-id="demo:t2"]').click()
@@ -3769,7 +3786,7 @@ test('restores an ongoing compose turn after working on another email', async ({
   let steering: unknown
   await page.route(/8412\/v1\/threads\/.+\/interrupt/, route => { interruptions++; return route.fulfill({ json: {} }) })
   await page.route(/8412\/v1\/threads\/compose-task\/steer/, route => { steering = route.request().postDataJSON(); return route.fulfill({ json: {} }) })
-  await page.goto('/')
+  await openInboxWithCodex(page)
   await page.getByRole('button', { name: 'Compose', exact: true }).click()
   await expect(page.getByText('Still preparing the draft')).toBeVisible()
   await page.locator('[data-conversation-id="demo:t2"]').click()
@@ -3790,7 +3807,7 @@ test('opens a draft completed in the background when returning to compose', asyn
     thread: { turns: [{ id: 'turn', status: completed ? 'completed' : 'inProgress', items: completed ? [{ type: 'mcpToolCall', status: 'completed', tool: 'gmail.create_draft', arguments: { link_id: 'one' }, result: { structuredContent: { draft_id: 'background-draft' } } }] : [] }] },
   } }))
   await page.route(/8411\/v1\/drafts\/background-draft/, route => route.fulfill({ json: { draft: { id: 'background-draft', accountId: 'one', inReplyToMessageId: '', to: [], cc: '', bcc: '', subject: 'Background result', bodyMarkdown: 'Finished while away', bodyText: 'Finished while away', bodyHtml: '<p>Finished while away</p>', attachments: [], state: 'draft' } } }))
-  await page.goto('/')
+  await openInboxWithCodex(page)
   await page.getByRole('button', { name: 'Compose', exact: true }).click()
   await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeVisible()
   await page.locator('[data-conversation-id="demo:t2"]').click()
@@ -3810,7 +3827,7 @@ test('late history from a previous selection cannot replace the current chat', a
     await delayed
     await route.fulfill({ json: { thread: { turns: [{ items: [{ type: 'agentMessage', text: 'Late private history A' }] }] } } })
   })
-  await page.goto('/')
+  await openInboxWithCodex(page)
   await expect.poll(() => requested).toBe(true)
   await page.locator('[data-conversation-id="demo:t2"]').click()
   await expect(page.getByText('History for fast-B')).toBeVisible()
@@ -4071,6 +4088,121 @@ test('failed login renewal exposes a working reconnect action while keeping mail
   expect(new URL(page.url()).pathname).toBe('/')
 })
 
+test('reply toolbar stays visible while long email and draft content scroll independently', async ({ page }) => {
+  await gmailMail()(page)
+  const content = Array.from({ length: 90 }, (_, i) => `Original paragraph ${i}.`).join('\n\n')
+  await page.route(/8411\/v1\/conversations\/[^/?]+(\?|$)/, route => route.fulfill({ json: { conversation: {
+    ...conversations[0], id: 'gmail:one:t1', accountId: 'one', source: 'gmail',
+    completeness: { complete: false, knownCount: 2, loadedCount: 1 },
+    messages: [{ ...messages[0], source: 'gmail', body: { kind: 'plain-text', content }, attachments: [] }],
+  } } }))
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Reply', exact: true }).click()
+  const editor = page.getByRole('textbox', { name: 'Draft body' })
+  const quote = editor.locator('[data-draft-history]')
+  await expect(quote).not.toHaveAttribute('open', '')
+  await expect(quote.locator('blockquote')).toBeHidden()
+  await expect(page.locator('[data-draft-content]')).toHaveJSProperty('scrollTop', 0)
+  await expect(page.locator('[data-draft-preview]')).toHaveCount(0)
+  const send = page.locator('[data-send-draft]')
+  const before = (await send.boundingBox())!
+  const reader = page.locator('[data-body]')
+  await reader.evaluate(node => { node.scrollTop = node.scrollHeight })
+  await expect(page.locator('[data-draft-content]')).toHaveJSProperty('scrollTop', 0)
+  await quote.locator('summary').click()
+  await page.locator('[data-draft-content]').evaluate(node => { node.scrollTop = node.scrollHeight })
+  expect((await send.boundingBox())!.y).toBe(before.y)
+  await expect(send).toBeInViewport()
+  await expect(page.getByRole('button', { name: 'Attach', exact: true })).toBeInViewport()
+  const metrics = await page.locator('[data-reader]').evaluate(node => {
+    const draft = node.querySelector('[data-draft]')!.getBoundingClientRect()
+    const body = node.querySelector('[data-body]')!.getBoundingClientRect()
+    return { bodyBottom: body.bottom, draftTop: draft.top, draftBottom: draft.bottom, readerBottom: node.getBoundingClientRect().bottom }
+  })
+  expect(metrics.bodyBottom).toBeLessThanOrEqual(metrics.draftTop + 1)
+  expect(metrics.draftBottom).toBeLessThanOrEqual(metrics.readerBottom + 1)
+  for (const [width, height] of [[1280, 820], [900, 600], [390, 780]]) {
+    await page.setViewportSize({ width: width!, height: height! })
+    // The narrow browser layout shows one pane at a time; select Email there.
+    if (width! <= 820) await page.getByRole('button', { name: 'Email', exact: true }).click()
+    await expect(send).toBeInViewport()
+    await expect(page.getByRole('button', { name: 'Attach', exact: true })).toBeInViewport()
+    const overflow = await page.locator('[data-draft] .card-header').evaluate(node => node.scrollWidth > node.clientWidth)
+    expect(overflow).toBe(false)
+  }
+  await page.setViewportSize({ width: 1280, height: 820 })
+  await quote.locator('summary').click()
+  await page.locator('[data-draft-content]').evaluate(node => { node.scrollTop = 0 })
+  await reader.evaluate(node => { node.scrollTop = 0 })
+  await page.screenshot({ path: 'test-results/reply-context-implemented.png' })
+})
+
+test('folded quoted history survives edits and send without leaking disclosure labels', async ({ page }) => {
+  await gmailMail()(page)
+  const saved: Record<string, unknown>[] = []
+  const sent: Record<string, unknown>[] = []
+  await page.route('http://127.0.0.1:8411/v1/draft-saves', async route => {
+    const fields = route.request().postDataJSON()
+    saved.push(fields)
+    return route.fulfill({ status: 202, json: { draft: draftProjectionFromCommand(fields, 'quoted-reply') } })
+  })
+  await page.route('http://127.0.0.1:8411/v1/draft-sends', async route => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: { sends: [] } })
+    sent.push(route.request().postDataJSON())
+    return route.fulfill({ status: 202, json: { receipt: { id: 'send-quoted', accountId: 'one', draftId: 'quoted-reply', status: 'accepted', messageId: 'sent-quoted' } } })
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Reply', exact: true }).click()
+  const editor = page.getByRole('textbox', { name: 'Draft body' })
+  await expect.poll(() => saved.length).toBeGreaterThan(0)
+  const source = String(saved.at(-1)!.bodyMarkdown)
+  const currentSource = () => editor.evaluate(node => (node as HTMLElement & { value: string }).value)
+  const history = editor.locator('[data-draft-history]')
+  await history.locator('summary').click()
+  expect(await currentSource()).toBe(source)
+  await history.locator('summary').click()
+  // Type in the reply paragraph, retaining the collapsed quote instead of replacing the body.
+  await editor.locator('p').first().click()
+  await page.keyboard.type('Tuesday works. ')
+  await expect.poll(currentSource).toContain('Tuesday works.')
+  expect(await currentSource()).toContain('> Berth confirmed.')
+  expect(await currentSource()).not.toContain('Quoted history')
+  await page.getByRole('button', { name: 'Collapse draft', exact: true }).click()
+  await page.getByRole('button', { name: 'Expand draft', exact: true }).click()
+  expect(await currentSource()).toContain('Tuesday works.')
+  // A later edit creates a snapshot, so Send must carry both the answer and its original quote.
+  await editor.locator('p').first().click()
+  await page.keyboard.type('Thanks. ')
+  await page.locator('[data-send-draft]').click()
+  await expect.poll(() => sent.length).toBe(1)
+  expect(String(sent[0]!.bodyMarkdown)).toContain('Tuesday works.')
+  expect(String(sent[0]!.bodyMarkdown)).toContain('> Berth confirmed.')
+  expect(String(sent[0]!.bodyMarkdown)).not.toContain('Quoted history')
+})
+
+test('folding saved quotes keeps new text after the quote and allows editing the expanded quote', async ({ page }) => {
+  await gmailMail()(page)
+  const source = 'My answer.\n\n> Original terms.\n>\n> > Older terms.\n\nNew text after history.'
+  const draft = { id: 'saved-quotes', accountId: 'one', inReplyToMessageId: 'm1', to: [messages[0]!.sender], cc: '', bcc: '', subject: 'Re: Terms', bodyMarkdown: source, bodyText: source, bodyHtml: '', attachments: [], state: 'draft' }
+  await page.route('http://127.0.0.1:8411/v1/drafts/open', route => route.fulfill({ json: { draft } }))
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Drafts', exact: true }).click()
+  await page.locator('[data-conversation-id="gmail:one:t1"]').click()
+  const editor = page.getByRole('textbox', { name: 'Draft body' })
+  await expect(editor.locator('[data-draft-history]')).toHaveCount(1)
+  await expect(editor.locator(':scope > p').last()).toHaveText('New text after history.')
+  await expect(editor.locator(':scope > p').last()).toBeVisible()
+  await editor.locator('[data-draft-history] summary').click()
+  const quote = editor.locator('[data-draft-history] > blockquote > p').first()
+  await quote.click()
+  await page.keyboard.type('Updated ')
+  const updated = await editor.evaluate(node => (node as HTMLElement & { value: string }).value)
+  expect(updated).toContain('Updated')
+  expect(updated).toContain('Older terms.')
+  expect(updated).toContain('New text after history.')
+  expect(updated).not.toContain('Quoted history')
+})
+
 test('rich draft formatting survives saving and reopening', async ({ page }) => {
   await gmailMail()(page)
   const saved: Record<string, unknown>[] = []
@@ -4084,6 +4216,7 @@ test('rich draft formatting survives saving and reopening', async ({ page }) => 
   const body = page.getByRole('textbox', { name: 'Draft body' })
   await body.fill('Formatted words')
   await body.press('ControlOrMeta+a')
+  await page.getByRole('button', { name: 'Formatting', exact: true }).click()
   await page.getByRole('button', { name: 'Bold', exact: true }).click()
   await expect(body.locator('b,strong')).toHaveText('Formatted words')
   await page.getByRole('button', { name: 'Insert link', exact: true }).click()
@@ -4131,6 +4264,7 @@ test('popping out a draft transfers unsaved formatting, recipients and attachmen
   const body = page.getByRole('textbox', { name: 'Draft body' })
   await body.fill('Keep these words')
   await body.press('ControlOrMeta+a')
+  await page.getByRole('button', { name: 'Formatting', exact: true }).click()
   await page.getByRole('button', { name: 'Italic', exact: true }).click()
   await page.locator('[data-draft-files]').setInputFiles({ name: 'note.txt', mimeType: 'text/plain', buffer: Buffer.from('attachment bytes') })
   await expect(page.locator('[data-draft-attachments]')).toContainText('note.txt')
@@ -4149,6 +4283,83 @@ test('popping out a draft transfers unsaved formatting, recipients and attachmen
   await page.getByRole('button', { name: 'Drafts', exact: true }).click()
   await page.locator('[data-local-draft-key]').click()
   await expect(body).toHaveText('Edited in its own window')
+})
+
+async function completingDraftPopup(page: Page, routes: (target: Page) => Promise<void>): Promise<Page> {
+  let connected = false
+  const popup = await openMessageWindowPage(page, 'window=draft&conversation=draft%3Apopup-finish&thread=t1&mailbox=drafts&account=one&draftKey=popup-finish', async target => {
+    await gmailMail({ draftStatus: 502 })(target)
+    await target.addInitScript(() => localStorage.setItem('dispatch.editor-recovery.v1', JSON.stringify([{
+      key: 'popup-finish', updatedAt: new Date().toISOString(), revision: 1, accountId: 'one', gmailDraftId: 'd-popup',
+      inReplyToMessageId: '', to: 'ana@example.com', cc: '', bcc: '', subject: 'Popup completion', bodyMarkdown: '**Keep this reply**', attachments: [],
+    }])))
+    await routes(target)
+    await target.route('http://127.0.0.1:8411/v1/draft-sends', route => {
+      if (route.request().method() === 'GET') connected = true
+      return route.fallback()
+    })
+  })
+  // The mail connection starts activity polling after the checkpoint has fully opened.
+  await expect.poll(() => connected).toBe(true)
+  return popup
+}
+
+for (const status of ['accepted', 'failed'] as const) test(`a draft pop-out closes only after confirmed Send and keeps failures editable (${status})`, async ({ page }) => {
+  let result: 'preparing' | typeof status = 'preparing'
+  const receipt = () => ({ id: 'popup-send', accountId: 'one', accountLabel: 'work@example.com', status: result,
+    requestedAt: new Date().toISOString(), detailsSource: 'snapshot', error: result === 'failed' ? 'Gmail unavailable' : undefined })
+  const popup = await completingDraftPopup(page, async target => {
+    await target.route('http://127.0.0.1:8411/v1/draft-sends', route => route.request().method() === 'GET'
+      ? route.fulfill({ json: { sends: [] } }) : route.fulfill({ status: 202, json: { receipt: receipt() } }))
+    await target.route('http://127.0.0.1:8411/v1/draft-sends/popup-send', route => route.fulfill({ json: { receipt: receipt() } }))
+  })
+  await expect(popup.locator('[data-draft-body] strong')).toHaveText('Keep this reply')
+  await popup.locator('[data-send-draft]').click()
+  await expect(popup.locator('[data-reader-empty]')).toHaveText('Sending…')
+  expect(await popup.evaluate(() => (window as unknown as { __closed: boolean }).__closed)).toBe(false)
+  result = status
+  if (status === 'accepted') {
+    await expect.poll(() => popup.evaluate(() => (window as unknown as { __closed: boolean }).__closed)).toBe(true)
+    await expect(popup.locator('[data-reader-empty]')).toHaveText('Sent. You can close this window.')
+    await expect(popup.locator('[data-draft]')).toBeHidden()
+  } else {
+    await expect(popup.locator('[data-draft-error]')).toContainText('Gmail unavailable')
+    await expect(popup.locator('[data-draft-body] strong')).toHaveText('Keep this reply')
+    await expect(popup.locator('[data-recipient-field]').first()).toContainText('ana@example.com')
+    expect(await popup.evaluate(() => (window as unknown as { __closed: boolean }).__closed)).toBe(false)
+  }
+})
+
+test('a draft pop-out closes only once Discard is confirmed', async ({ page }) => {
+  let pending: import('@playwright/test').Route | undefined
+  const popup = await completingDraftPopup(page, async target => {
+    await target.route(/8411\/v1\/drafts\/d-popup(?:\?|$)/, async route => {
+      if (route.request().method() === 'POST') { pending = route; return }
+      await route.fallback()
+    })
+  })
+  await expect(popup.locator('[data-draft-body] strong')).toHaveText('Keep this reply')
+  await popup.getByRole('button', { name: 'Discard', exact: true }).click()
+  await expect.poll(() => Boolean(pending)).toBe(true)
+  expect(await popup.evaluate(() => (window as unknown as { __closed: boolean }).__closed)).toBe(false)
+  await pending!.fulfill({ json: {} })
+  await expect.poll(() => popup.evaluate(() => (window as unknown as { __closed: boolean }).__closed)).toBe(true)
+  await expect(popup.locator('[data-reader-empty]')).toHaveText('Discarded. You can close this window.')
+})
+
+test('a native close failure leaves a confirmed send finished without reopening its draft', async ({ page }) => {
+  const popup = await completingDraftPopup(page, async target => {
+    await target.addInitScript(() => {
+      ;(window as unknown as { __TAURI__: unknown }).__TAURI__ = { window: { getCurrentWindow: () => ({ close: async () => { throw new Error('Native close unavailable') } }) } }
+    })
+    await target.route('http://127.0.0.1:8411/v1/draft-sends', route => route.request().method() === 'GET'
+      ? route.fulfill({ json: { sends: [] } }) : route.fulfill({ status: 202, json: { receipt: { id: 'finished', status: 'accepted' } } }))
+  })
+  await expect(popup.locator('[data-draft-body]')).toBeVisible()
+  await popup.locator('[data-send-draft]').click()
+  await expect(popup.locator('[data-reader-empty]')).toHaveText('Sent. You can close this window.')
+  await expect(popup.locator('[data-draft]')).toBeHidden()
+  await expect(popup.locator('[data-draft-error]')).toBeHidden()
 })
 
 test('a blocked draft popup restores the original editor', async ({ page }) => {
@@ -4213,7 +4424,7 @@ for (const action of ['double-click', 'context-menu'] as const) test(`a local dr
 })
 
 test('Codex permissions stay visible, save across reload and leave failed changes unselected', async ({ page }) => {
-  await page.goto('/')
+  await openInboxWithCodex(page)
   const toggle = page.getByRole('button', { name: 'Codex permissions', exact: true })
   await expect(toggle).toContainText('Full access')
   await toggle.click()
@@ -4276,7 +4487,7 @@ test('Codex Stop waits for completion, preserves typing and never sends while st
     await route.fulfill({ json: {} })
   })
   await page.route(/8412\/v1\/threads\/composer-A\/steer/, route => { steering++; return route.fulfill({ json: {} }) })
-  await page.goto('/')
+  await openInboxWithCodex(page)
   await expect(page.getByText('Working on composer-A')).toBeVisible()
   const prompt = page.getByRole('textbox', { name: 'Ask Codex' })
   const stop = page.locator('[data-stop]')
@@ -4309,7 +4520,7 @@ test('a late Stop failure remains with its own email and can be retried', async 
     if (attempts === 1) { await delayed; await route.fulfill({ status: 502, json: { error: 'interrupt_failed', detail: 'Codex temporarily unavailable' } }) }
     else await route.fulfill({ json: {} })
   })
-  await page.goto('/')
+  await openInboxWithCodex(page)
   await expect(page.getByText('Working on composer-A')).toBeVisible()
   await page.getByRole('textbox', { name: 'Ask Codex' }).fill('A follow-up')
   await page.getByRole('button', { name: 'Stop', exact: true }).click()
@@ -4328,7 +4539,7 @@ test('a late Stop failure remains with its own email and can be retried', async 
 })
 
 test('Codex single-row footer keeps permissions and Stop visible in a narrow panel', async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem('dispatch.panels.v1', JSON.stringify({ messages: true, reader: true, agent: true, messagesWidth: 300, agentWidth: 280 })))
+  await page.addInitScript(() => localStorage.setItem('dispatch.inbox.panels.v1', JSON.stringify({ messages: true, reader: true, agent: true, messagesWidth: 300, agentWidth: 280 })))
   await stubComposerEvents(page)
   await page.route('http://127.0.0.1:8412/v1/models', route => route.fulfill({ json: {
     defaults: { model: 'gpt-6.1-sol', effort: 'xhigh' }, rateLimitsError: null,
@@ -4374,8 +4585,8 @@ test('To-dos carries work across threads, preserves edits, and keeps mail action
   })
   let mailMutations=0
   page.on('request',request=>{if(request.method()==='POST'&&/8411.*\/actions/.test(request.url()))mailMutations++})
-  await page.goto('/')
-  await page.locator('.dispatch-rail [data-work-nav="todos"]').click()
+  await openInboxWithCodex(page)
+  await page.locator('.inbox-apps [data-work-nav="todos"]').click()
   await expect(page.getByRole('heading',{name:'Work that stays with you'})).toBeVisible()
   await expect(page.getByRole('heading',{name:item.title,exact:true})).toBeVisible()
   await expect(page.getByText('Source trail')).toBeVisible()
@@ -4403,7 +4614,7 @@ test('To-dos carries work across threads, preserves edits, and keeps mail action
   await page.locator('[data-work="filter"][data-value="done"]').click()
   await expect(page.getByRole('heading',{name:'Confirm delivery with Jacob',exact:true})).toBeVisible()
   await page.reload()
-  await page.locator('.dispatch-rail [data-work-nav="todos"]').click()
+  await page.locator('.inbox-apps [data-work-nav="todos"]').click()
   await page.locator('[data-work="filter"][data-value="done"]').click()
   await expect(page.getByRole('heading',{name:'Confirm delivery with Jacob',exact:true})).toBeVisible()
   await page.locator('[data-work="status"][data-value="open"]').click()
@@ -4431,7 +4642,8 @@ test('work controls stay visible above a long email and Contact follows the late
     const message={...messages.find(m=>m.threadId===thread)!,accountId:'demo',source:'demo',body:{kind:'sanitized-html',content:'<p>Long email paragraph.</p>'.repeat(80)},attachments:[]}
     return route.fulfill({json:{conversation:{...summary,accountId:'demo',source:'demo',messages:[message]}}})
   })
-  await page.goto('/')
+  await openInboxWithCodex(page)
+  await page.locator('[data-reader-more]').click()
   const review=page.getByRole('button',{name:'Find to-dos in this thread',exact:true})
   await expect(review).toBeVisible()
   await expect(review).toBeInViewport()
@@ -4442,6 +4654,7 @@ test('work controls stay visible above a long email and Contact follows the late
   await expect(page.locator('.dispatch-reader-subject')).toHaveText('Services agreement')
   await page.getByRole('button',{name:'Contact context',exact:true}).click()
   await expect.poll(()=>bindings.some(b=>b.kind==='contact'&&b.contextId==='james@example.com')).toBe(true)
+  await page.locator('[data-reader-more]').click()
   await expect(review).toBeInViewport()
 })
 
@@ -4619,7 +4832,7 @@ test('EA shows a fixed newspaper with separate later updates and dated history',
   if(url.pathname==='/v1/work/briefing')return route.fulfill({json:{edition,editions:[{id:edition.id,date:edition.date,revision:1,preparedAt:edition.preparedAt}],since:item.status==='done'?[item]:[],coverage,status:{running:false,error:null}}})
   return route.fulfill({json:{items:item.status==='done'?[]:[item],decisions:[],updates:[],people:item.contacts,topics:[{id:item.topicId,name:item.topic,accountId:'demo'}],accounts:[{id:'demo',email:'steve@example.com'}],transcripts:[],settings,coverage,scan:{enabled:true,running:false,lastScan:edition.preparedAt,error:null,failures:0,scanned:10,total:10,depth:30}}})
  })
- await page.goto('/');await page.locator('.dispatch-rail [data-work-nav="ea"]').click()
+ await page.goto('/');await page.locator('.inbox-apps [data-work-nav="ea"]').click()
  await expect(page.getByRole('heading',{name:'Your morning briefing'})).toBeVisible();await expect(page.getByRole('heading',{name:'At a glance'})).toBeVisible();await expect(page.getByText('Delivery confirmation needs attention before Friday.',{exact:true})).toBeVisible();await expect(page.getByRole('heading',{name:'Since your briefing'})).toBeVisible()
  item.status='done';item.revision++;item.updatedAt='2026-10-05T10:00:00Z';await expect(page.getByText('Completed since this edition.',{exact:true})).toBeVisible({timeout:7000});await expect(page.getByText('Jacob owes the delivery confirmation.',{exact:true})).toBeVisible()
  await page.getByRole('combobox',{name:'Briefing edition'}).selectOption('edition1');await expect(page.getByText('Delivery confirmation needs attention before Friday.',{exact:true})).toBeVisible();await page.locator('.briefing-entry').first().click();await expect(page.getByRole('button',{name:'Reopen',exact:true})).toBeVisible();await page.getByRole('button',{name:'Back to briefing'}).click();await expect(page.getByRole('heading',{name:'At a glance'})).toBeVisible();await page.screenshot({path:resolve('test-results','ea-newspaper.png'),fullPage:true})
@@ -4631,7 +4844,7 @@ test('imports call transcripts, retains inputs on failure, and opens timestamped
  const item={id:'call123',accountId:'demo',kind:'task',title:'Send the scope',summary:'Jacob will send the scope.',topic:'Proposal',topicId:'topic123',contacts:['jacob@example.com'],owner:'jacob@example.com',due:null,status:'waiting',certainty:'explicit',snoozedUntil:null,revision:1,updatedAt:source.at,evidence:[{source,quote:source.text}]}
  const settings={enabled:true,hour:8,minute:0,days:90,accounts:[],importantContacts:[],importantTopics:[]},coverage={scope:'indexed',from:'2026-07-07T08:00:00Z',discovered:1,reviewed:1,pending:0,failed:0,ingestionAt:source.at,mailSyncAt:source.at,mailState:'ready',caughtUp:true,complete:true};const imports:Record<string,unknown>[]=[];let failed=true
  await page.route('http://127.0.0.1:8413/**',async route=>{const url=new URL(route.request().url());if(url.pathname==='/v1/work/transcripts'){imports.push(route.request().postDataJSON());if(failed){failed=false;return route.fulfill({status:503,json:{error:'temporarily_unavailable',detail:'Transcript import temporarily unavailable.'}})}return route.fulfill({status:202,json:{importId:'weekly'}})}if(url.pathname==='/v1/work/transcript')return route.fulfill({json:{input:{title:source.title,at:source.at},sources:[source]}});if(url.pathname.includes('/items/'))return route.fulfill({json:{item,history:[]}});return route.fulfill({json:{items:[item],decisions:[],updates:[],people:item.contacts,topics:[{id:item.topicId,name:item.topic,accountId:'demo'}],accounts:[{id:'demo',email:'steve@example.com'}],transcripts:[],settings,coverage,scan:{enabled:true,running:false,lastScan:source.at,error:null,failures:0,scanned:1,total:1,depth:30}}})})
- await page.goto('/');await page.locator('.dispatch-rail [data-work-nav="todos"]').click();await page.getByText('Import call transcript',{exact:true}).click();const form=page.locator('[data-work-import]');await form.locator('input[name=file]').setInputFiles({name:'weekly.vtt',mimeType:'text/vtt',buffer:Buffer.from('WEBVTT\n\n00:01:30.000 --> 00:01:35.000\n<v Jacob>I will send the scope.</v>')});await form.locator('input[name=at]').fill('2026-10-05T08:00');await form.locator('textarea[name=speakers]').fill('Jacob=jacob@example.com');await form.getByRole('button',{name:'Import transcript',exact:true}).click();await expect(page.getByRole('alert')).toContainText('temporarily unavailable');await expect(form.locator('input[name=title]')).toHaveValue('weekly');await form.getByRole('button',{name:'Import transcript',exact:true}).click();await expect.poll(()=>imports.length).toBe(2);expect(imports[1]).toMatchObject({format:'vtt',speakers:{Jacob:'jacob@example.com'},accountId:'demo'});await page.locator('[data-work=source]').click();await expect(page.getByRole('heading',{name:source.title})).toBeVisible();await expect(page.locator('[data-selected-transcript]')).toContainText('01:30');await page.waitForTimeout(5500);await expect(page.getByRole('heading',{name:source.title})).toBeVisible();await page.getByRole('button',{name:'Return to work'}).click();await expect(page.getByRole('heading',{name:item.title,exact:true})).toBeVisible()
+ await page.goto('/');await page.locator('.inbox-apps [data-work-nav="todos"]').click();await page.getByText('Import call transcript',{exact:true}).click();const form=page.locator('[data-work-import]');await form.locator('input[name=file]').setInputFiles({name:'weekly.vtt',mimeType:'text/vtt',buffer:Buffer.from('WEBVTT\n\n00:01:30.000 --> 00:01:35.000\n<v Jacob>I will send the scope.</v>')});await form.locator('input[name=at]').fill('2026-10-05T08:00');await form.locator('textarea[name=speakers]').fill('Jacob=jacob@example.com');await form.getByRole('button',{name:'Import transcript',exact:true}).click();await expect(page.getByRole('alert')).toContainText('temporarily unavailable');await expect(form.locator('input[name=title]')).toHaveValue('weekly');await form.getByRole('button',{name:'Import transcript',exact:true}).click();await expect.poll(()=>imports.length).toBe(2);expect(imports[1]).toMatchObject({format:'vtt',speakers:{Jacob:'jacob@example.com'},accountId:'demo'});await page.locator('[data-work=source]').click();await expect(page.getByRole('heading',{name:source.title})).toBeVisible();await expect(page.locator('[data-selected-transcript]')).toContainText('01:30');await page.waitForTimeout(5500);await expect(page.getByRole('heading',{name:source.title})).toBeVisible();await page.getByRole('button',{name:'Return to work'}).click();await expect(page.getByRole('heading',{name:item.title,exact:true})).toBeVisible()
 })
 
 
@@ -4665,7 +4878,7 @@ test('saved emails open and accept Reply and Send while Gmail reads and delivery
   const sendGate = new Promise<void>(resolve => { releaseSend = resolve })
   await page.route('http://127.0.0.1:8411/v1/draft-sends', async route => {
     if (route.request().method() === 'GET') return route.fulfill({ json: { sends: [] } })
-    expect(route.request().postDataJSON()).toMatchObject({ to: 'ana@example.com', bodyMarkdown: 'Newest typed reply' })
+    expect(route.request().postDataJSON()).toMatchObject({ to: 'ana@example.com', bodyMarkdown: 'Newest typed reply\n\n> Saved body available immediately' })
     await sendGate
     return route.fulfill({ status: 202, json: { receipt: { id: 'send', accountId: 'one', status: 'accepted', messageId: 'sent' } } })
   })
@@ -4677,7 +4890,7 @@ test('saved emails open and accept Reply and Send while Gmail reads and delivery
     await page.locator('[data-draft-body]').fill('Newest typed reply')
     const confirmed = page.waitForResponse(response => /conversations\/t1\?/.test(response.url()) && !response.url().includes('preferCached'))
     f.release(); await confirmed
-    await expect(page.locator('[data-draft-body]')).toHaveText('Newest typed reply')
+    await expect(page.locator('[data-draft-body]')).toContainText('Newest typed reply')
     await page.locator('[data-send-draft]').click()
     await expect(page.locator('[data-draft-body]')).toBeHidden()
     await page.getByRole('button', { name: 'James Liu, Services agreement', exact: true }).click()
@@ -4707,6 +4920,7 @@ test('unchanged online confirmation preserves expanded messages', async ({ page 
   try {
     await page.goto('/')
     await expect(page.getByText('Saved body available immediately', { exact: true })).toBeVisible()
+    await page.locator('.inbox-earlier > summary').click()
     await page.getByRole('button', { name: 'Expand message from Earlier sender', exact: true }).click()
     await expect(page.getByText('Older saved message', { exact: true })).toBeVisible()
     const confirmed = page.waitForResponse(response => /conversations\/t1\?/.test(response.url()) && !response.url().includes('preferCached'))
@@ -4752,4 +4966,168 @@ test('prefetch follows the selected email so next-message navigation stays warm 
   await expect(page.getByText('Message n4', { exact: true })).toBeVisible()
   await expect.poll(() => ['n5', 'n6', 'n7'].every(thread => reads.includes(thread))).toBe(true)
   expect(reads).not.toContain('n10')
+})
+
+test.describe('default inbox layout', () => {
+  const route = '/'
+  const rows = [
+    { ...conversations[0]!, id: 'gmail:work:t1', accountId: 'work', accountLabel: 'me@work.example', hasAttachment: true, messageCount: 2 },
+    { ...conversations[1]!, id: 'gmail:home:t2', accountId: 'home', accountLabel: 'me@home.example', hasAttachment: false },
+  ]
+  test.beforeEach(async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 740 })
+    await page.route(/8411\/v1\/accounts$/, r => r.fulfill({ json: { accounts: rows.map(row => ({
+      id: row.accountId, email: row.accountLabel, name: row.accountId, connectorId: 'gmail',
+    })) } }))
+    await page.route(/8411\/v1\/mailboxes\/counts/, r => r.fulfill({ json: {
+      counts: { inbox: r.request().url().includes('account=home') ? 0 : 1, drafts: 0, spam: 0 },
+    } }))
+    await page.route(/8411\/v1\/conversations\?/, r => {
+      const account = new URL(r.request().url()).searchParams.get('account')
+      const conversations = rows.filter(row => !account || row.accountId === account)
+      return r.fulfill({ json: { source: 'gmail', conversations, nextCursor: null, total: conversations.length } })
+    })
+    await page.route(/8411\/v1\/conversations\/t/, r => {
+      const row = rows.find(item => r.request().url().includes('/' + item.threadId))!
+      const message = { ...row, id: row.latestMessageId, source: 'gmail', body: { kind: 'plain-text', content: 'Current thread ' + row.threadId },
+        attachments: row.hasAttachment ? [{ id: 'a1', name: 'offer.pdf', sizeLabel: '120 KB', mediaType: 'application/pdf' }] : [] }
+      const older = { ...message, id: 'older', receivedAt: '2025-01-01T00:00:00Z', attachments: [] }
+      return r.fulfill({ json: { conversation: { ...row, source: 'gmail', messages: row.messageCount > 1 ? [older, message] : [message] } } })
+    })
+  })
+
+  test('opens the new inbox under the native title bar without duplicate window controls', async ({ page }) => {
+    await stubPrinting(page)
+    await page.goto(route)
+    await expect(page.locator('html')).toHaveClass(/dispatch-native/)
+    await expect(page.locator('.inbox-compose')).toBeVisible()
+    await expect(page.locator('.inbox-lights')).toHaveCount(0)
+    await expect(page.locator('.inbox-chips')).toBeVisible()
+    await expect(page.locator('[data-mailboxes-toggle]')).toBeVisible()
+    expect((await page.locator('[data-mailboxes-toggle]').boundingBox())!.x).toBeGreaterThanOrEqual(84)
+    await expect(page.locator('.dispatch-agent')).toBeHidden()
+  })
+
+  test('shows account counts and keeps organization local to the correct mailbox', async ({ page }) => {
+    await page.goto(route)
+    await expect(page.locator('[data-inbox-subtitle]')).toHaveText('2 accounts · 1 unread')
+    await expect(page.locator('.inbox-chips [data-scope=work] small')).toHaveText('1')
+    await expect(page.locator('[data-body]')).toContainText('Current thread t1')
+    await expect(page.locator('.dispatch-agent')).toBeHidden()
+    await page.locator('[data-star]').click()
+    await page.getByRole('button', { name: 'Labels', exact: true }).click()
+    await page.locator('[data-label=Finance]').click()
+    await page.keyboard.press('Escape')
+    await page.locator('[data-organize=Finance]').click()
+    await expect(page.locator('[data-conversation-id]')).toHaveCount(1)
+    await page.locator('.inbox-chips [data-scope=home]').click()
+    await expect(page.locator('[data-conversation-id]')).toHaveCount(0)
+    await expect(page.locator('[data-reader]')).toBeHidden()
+    await page.locator('.dispatch-rail [data-mailbox=inbox]').click()
+    await expect(page.locator('[data-body]')).toContainText('Current thread t2')
+    await expect(page.locator('[data-star]')).toHaveAttribute('aria-pressed','false')
+    await page.locator('.inbox-chips [data-scope=""]').click()
+    await page.locator('[data-organize=Starred]').click()
+    await expect(page.locator('[data-conversation-id]')).toHaveCount(1)
+    await expect(page.locator('[data-body]')).toContainText('Current thread t1')
+    await page.locator('[data-star]').click()
+    await expect(page.locator('[data-conversation-id]')).toHaveCount(0)
+  })
+
+  test('keeps one editor with Send at the top and resumes the same reply', async ({ page }) => {
+    await page.goto(route)
+    await page.locator('.inbox-earlier > summary').click()
+    await page.locator('[data-message-id=older]').click()
+    await expect(page.locator('[data-message-id=older] .dispatch-thread-content')).toBeVisible()
+    await page.locator('[data-thread-files-toggle]').click()
+    await expect(page.locator('[data-thread-files]')).toBeVisible()
+    await page.locator('.dispatch-thread-file-source').click()
+    await expect(page.locator('[data-thread-files-toggle]')).toBeVisible()
+    await page.locator('[data-reply]').click()
+    const editor = page.locator('[data-draft-body]')
+    await expect(editor).toBeVisible()
+    await expect(page.locator('[data-body]')).toBeHidden()
+    await expect(page.locator('[data-send-draft]')).toBeVisible()
+    expect((await page.locator('[data-send-draft]').boundingBox())!.y).toBeLessThan(110)
+    await editor.pressSequentially('Test text')
+    await page.locator('[data-collapse-draft]').click()
+    await expect(editor).toBeHidden()
+    await expect(page.locator('[data-body]')).toBeVisible()
+    await page.locator('[data-collapse-draft]').click()
+    await expect(editor).toContainText('Test text')
+    await expect(page.locator('[data-draft-account]')).toHaveValue('work')
+  })
+
+  test('keeps quick prompts per conversation and suggests replies in the active Codex context', async ({ page }) => {
+    await stubAgent(page)
+    const posts: Array<{ text: string; mailContext: { threadId: string } }> = []
+    await page.route(/8412\/v1\/threads\/.+\/turns$/, r => {
+      posts.push(r.request().postDataJSON())
+      return r.fulfill({ json: {} })
+    })
+    await page.goto(route)
+    const prompt = page.locator('[data-quick]')
+    // The fixture closes its SSE response after returning history.
+    await expect(page.locator('[data-agent-stream]')).toContainText('t1')
+    await prompt.fill('Keep me on the first thread')
+    await page.locator('[data-conversation-id="gmail:home:t2"]').click()
+    await expect(prompt).toHaveValue('')
+    await expect(page.locator('[data-agent-stream]')).toContainText('t2')
+    await page.locator('[data-suggest]').click()
+    await expect(page.locator('.dispatch-agent')).toBeVisible()
+    await expect(page.locator('.dispatch-rail')).toBeHidden()
+    await expect.poll(() => posts.length).toBe(1)
+    expect(posts[0]!.text).toContain('Do not create a draft or send')
+    expect(posts[0]!.mailContext.threadId).toBe('t2')
+    await page.getByRole('button', { name: 'Close Codex' }).click()
+    await page.locator('[data-conversation-id="gmail:work:t1"]').click()
+    await expect(prompt).toHaveValue('Keep me on the first thread')
+    await expect(page.locator('[data-agent-stream]')).toContainText('t1')
+    await prompt.press('Enter')
+    await expect.poll(() => posts.length).toBe(2)
+    expect(posts[1]!.mailContext.threadId).toBe('t1')
+  })
+
+  test('submits the latest reply and file exactly once through the existing outbox', async ({ page }) => {
+    const requests: Array<Record<string,unknown>> = []
+    await page.route(/8411\/v1\/draft-sends$/, async r => {
+      if (r.request().method() === 'GET') return r.fulfill({ json: { sends: [] } })
+      requests.push(r.request().postDataJSON())
+      await r.fulfill({ status: 202, json: { receipt: { id: 'test-send', accountId: 'work', status: 'accepted' } } })
+    })
+    await page.goto(route)
+    await expect(page.locator('[data-body]')).toContainText('Current thread t1')
+    await page.locator('[data-reply]').click()
+    await expect(page.locator('[data-recovery-status]')).toContainText('Saved')
+    await page.locator('[data-draft-files]').setInputFiles({ name: 'proof.txt', mimeType: 'text/plain', buffer: Buffer.from('Test content') })
+    await expect(page.locator('[data-draft-attachments]')).toContainText('proof.txt')
+    await page.locator('[data-draft-body]').fill('Latest reply')
+    await page.locator('[data-send-draft]').click()
+    await expect(page.locator('[data-draft]')).toBeHidden()
+    await expect.poll(() => requests.length).toBe(1)
+    expect(requests[0]).toMatchObject({
+      accountId: 'work', messageId: 'm1', to: 'ana@example.com', bodyMarkdown: 'Latest reply\n\n> Current thread t1',
+      attachments: [expect.objectContaining({ name: 'proof.txt' })],
+    })
+  })
+
+  test('resizes the reader, restores folders and uses a single panel on small screens', async ({ page }) => {
+    await page.goto(route)
+    await expect(page.locator('[data-body]')).toContainText('Current thread t1')
+    await page.locator('[data-panel=agent]').click()
+    for (const width of [1440, 1024, 850]) {
+      await page.setViewportSize({ width, height: 730 })
+      await expect(page.locator('.dispatch-agent')).toBeInViewport({ratio: 0.99})
+      await expect(page.locator('[data-reader-more]')).toBeInViewport()
+    }
+    await page.locator('[data-panel=agent]').click()
+    await expect(page.locator('.dispatch-rail')).toBeVisible()
+    await page.locator('[data-appearance]').click()
+    await expect(page.locator('html')).toHaveAttribute('data-bs-theme','dark')
+    await page.setViewportSize({ width: 390, height: 720 })
+    await page.locator('[data-conversation-id]').first().click()
+    await expect(page.locator('[data-mobile-back]')).toBeVisible()
+    await page.locator('[data-mobile-back]').click()
+    await expect(page.locator('.dispatch-messages')).toBeVisible()
+  })
 })

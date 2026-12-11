@@ -11,6 +11,10 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { fileURLToPath } from 'node:url'
 import { CodexProcess } from './codex-process.js'
 import type { RpcMessage } from './json-line-rpc.js'
+import { CodexFileUploader, type ProvidedFile } from './codex-file-upload.js'
+import { assertToolArguments, assertGmailCompatibility } from './gmail-contract.js'
+import { createHash } from 'node:crypto'
+import { draftArgumentsForConnector } from './gmail-draft-arguments.js'
 import { readGmailInventory, type GmailInventory } from './gmail-inventory.js'
 import { readModelCatalog } from './model-catalog.js'
 import type { RuntimeUpdateStatus } from './codex-runtime.js'
@@ -54,51 +58,7 @@ async function body(request: IncomingMessage): Promise<Record<string, unknown>> 
   return value as Record<string, unknown>
 }
 
-/**
- * Arguments the Gmail connector's create_draft / update_draft schema accepts.
- * The schema is strict: unknown keys (an earlier `text_plain`, a top-level
- * `attachments`) fail argument binding before the draft is touched. Text and
- * HTML travel as a multipart/alternative payload; attachments wrap it in
- * multipart/mixed as base64url parts. Empty cc/bcc and a missing reply id are
- * omitted rather than sent as '' or null.
- */
-export function draftArguments(payload: Record<string, unknown>): Record<string, unknown> {
-  const html = String(payload.bodyHtml ?? '')
-  const inlineContentIds = new Set([...html.matchAll(/cid:([^"'>\s]+)/gi)].map(match => match[1]))
-  const textBody = String(payload.bodyMarkdown ?? payload.bodyText ?? '')
-  const alternative = {
-    mime_type: 'multipart/alternative',
-    parts: [
-      { mime_type: 'text/plain', charset: 'UTF-8', body: { content: textBody }, ...typeof payload.draftContentId === 'string' ? { content_id: payload.draftContentId } : {} },
-      { mime_type: 'text/html', charset: 'UTF-8', body: { content: html } },
-    ],
-  }
-  const attachments = (Array.isArray(payload.attachments) ? payload.attachments : [])
-    .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
-    .map((item) => ({
-      mime_type: String(item.mime_type ?? item.mediaType ?? 'application/octet-stream'),
-      filename: String(item.filename ?? item.name ?? 'attachment'),
-      content_disposition: item.contentId && inlineContentIds.has(String(item.contentId)) ? 'inline' : 'attachment',
-      ...item.contentId ? { content_id: String(item.contentId) } : {},
-      body: { base64_url_content: base64Url(String(item.data ?? item.contentBase64 ?? '')) },
-    }))
-  const args: Record<string, unknown> = {
-    to: String(payload.to ?? ''),
-    subject: String(payload.subject ?? ''),
-    payload: attachments.length > 0 ? { mime_type: 'multipart/mixed', parts: [alternative, ...attachments] } : alternative,
-    response_fields: ['id', 'message'],
-  }
-  for (const key of ['cc', 'bcc'] as const) {
-    const value = String(payload[key] ?? '').trim()
-    if (value) args[key] = value
-  }
-  if (typeof payload.replyMessageId === 'string' && payload.replyMessageId) args.reply_message_id = payload.replyMessageId
-  return args
-}
-
-function base64Url(value: string): string {
-  return value.replaceAll(/\s/g, '').replaceAll('+', '-').replaceAll('/', '_').replaceAll(/=+$/g, '')
-}
+export { draftArguments } from './gmail-draft-arguments.js'
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -214,8 +174,11 @@ async function readApps(runtime: AgentRuntime): Promise<unknown> {
   }
 }
 
-export function createAgentServer(runtime: AgentRuntime, options: { bindings?: CodexBindingStore; mailBase?: string; workBase?:string } = {}) {
+export function createAgentServer(runtime: AgentRuntime, options: { uploadFiles?: (files: readonly Record<string, unknown>[]) => Promise<ProvidedFile[]>; bindings?: CodexBindingStore; mailBase?: string; workBase?:string } = {}) {
   const bindings = options.bindings ?? new CodexBindingStore(defaultBindingsPath())
+  let inventoryLoadedAt = 0
+  let inventoryLoading = false
+  const uploadFiles = options.uploadFiles ?? ((files: readonly Record<string, unknown>[]) => new CodexFileUploader(runtime).upload(files))
   let gmailInventory: Promise<GmailInventory> | undefined
   const connectorThreadIds = new Map<string, Promise<string>>()
   // Threads this service drives itself (mail connector calls). The App Server
@@ -273,15 +236,33 @@ export function createAgentServer(runtime: AgentRuntime, options: { bindings?: C
     if (activity.resolve(message.id)) publishActivity()
   })
 
-  const inventory = async (): Promise<GmailInventory> => {
-    gmailInventory ??= runtime
-      .request('mcpServerStatus/list', { cursor: null, limit: 100, detail: 'toolsAndAuthOnly' })
-      .then(readGmailInventory)
-      .catch((error) => {
-        gmailInventory = undefined
-        throw error
-      })
-    return gmailInventory
+  const inventory = async (fresh = false): Promise<GmailInventory> => {
+    if ((!gmailInventory || fresh || Date.now() - inventoryLoadedAt > 60_000) && !inventoryLoading) {
+      inventoryLoading = true
+      gmailInventory = runtime.request('mcpServerStatus/list', { cursor: null, limit: 100, detail: 'toolsAndAuthOnly' })
+        .then(value => { inventoryLoadedAt = Date.now(); return readGmailInventory(value) })
+        .catch(error => { gmailInventory = undefined; throw error })
+        .finally(() => { inventoryLoading = false })
+    }
+    return gmailInventory!
+  }
+
+  const draftArgs = async (payload: Record<string, unknown>, gmail: GmailInventory, kind: 'create' | 'update') => {
+    const capability = gmail.draftWrites?.[kind]
+    const tool = kind === 'create' ? gmail.tools.createDraft : gmail.tools.updateDraft
+    if (!tool) throw new Error('Gmail draft tool unavailable')
+    const files = Array.isArray(payload.attachments) ? payload.attachments as Record<string, unknown>[] : []
+    const identity = { link_id: String(payload.linkId ?? ''), ...(kind === 'update' ? { draft_id: String(payload.draftId ?? '') } : {}) }
+    if (!gmail.accounts.some(account => account.linkId === identity.link_id)) throw Object.assign(new Error('Unknown Gmail account'), { code: 'gmail_invalid_arguments' })
+    const usesUploads = capability?.attachmentFiles && files.length > 0
+    if (usesUploads && /cid:/i.test(String(payload.bodyHtml ?? ''))) throw Object.assign(new Error('The Gmail connector cannot preserve inline image identities when replacing attachments. Your original draft and edits are kept.'), { code: 'gmail_invalid_arguments' })
+    // Validate the advertised contract before allocating/uploading remote files.
+    const placeholder = usesUploads ? files.map(() => ({ file_id: 'file_contract', download_url: 'https://example.invalid/file', file_name: 'contract.txt' })) : []
+    assertToolArguments(tool, { ...identity, ...draftArgumentsForConnector(payload, capability, kind, placeholder) }, gmail.contracts?.[tool])
+    const uploaded = usesUploads ? await uploadFiles(files) : []
+    const args = { ...identity, ...draftArgumentsForConnector(payload, capability, kind, uploaded) }
+    assertToolArguments(tool, args, gmail.contracts?.[tool])
+    return args
   }
 
   const connectorThread = async (scope: string): Promise<string> => {
@@ -417,6 +398,17 @@ export function createAgentServer(runtime: AgentRuntime, options: { bindings?: C
         return json(response, 502, { error: 'gmail_inventory_failed', detail: errorMessage(error) })
       }
     }
+    if (request.method === 'GET' && url.pathname === '/v1/connectors/gmail/compatibility') {
+      try {
+        const gmail = await inventory(true)
+        if (!gmail.available) return json(response, 503, { compatible: false, error: 'gmail_not_connected' })
+        assertGmailCompatibility(gmail.contracts ?? {}, gmail.tools)
+        const auth = await runtime.request('getAuthStatus', { includeToken: false, refreshToken: false }) as { authMethod?: unknown }
+        if (!auth || !('authMethod' in auth)) throw new Error('Native attachment upload authorization RPC is unavailable')
+        const fingerprint = createHash('sha256').update(JSON.stringify(Object.entries(gmail.contracts ?? {}).sort(([a], [b]) => a.localeCompare(b)))).digest('hex')
+        return json(response, 200, { compatible: true, checkedAt: new Date().toISOString(), fingerprint, attachmentUpload: 'native-codex-auth', existingAttachmentEdits: gmail.draftWrites?.update?.attachmentFiles ? 'update' : 'verified-replacement' })
+      } catch (error) { return json(response, 409, { compatible: false, error: 'gmail_contract_changed', detail: errorMessage(error) }) }
+    }
     if (request.method === 'POST' && url.pathname === '/v1/connectors/gmail/search') {
       try {
         const payload = await body(request)
@@ -481,7 +473,9 @@ export function createAgentServer(runtime: AgentRuntime, options: { bindings?: C
           server: gmail.server,
           threadId: await connectorThread(linkId),
           tool: gmail.tools.read,
-          arguments: { link_id: linkId, message_id: messageId, format },
+          arguments: gmail.readSupportsRawMime
+            ? { link_id: linkId, message_id: messageId, include_raw_mime: format !== 'metadata' }
+            : { link_id: linkId, message_id: messageId, format },
         })
         return json(response, 200, result)
       } catch (error) {
@@ -551,16 +545,19 @@ export function createAgentServer(runtime: AgentRuntime, options: { bindings?: C
       } catch (error) { return json(response, 502, { error: 'gmail_delete_failed', detail: errorMessage(error) }) }
     }
     if (request.method === 'POST' && url.pathname === '/v1/connectors/gmail/drafts/create') {
+      let providerWriteStarted = false
       try {
         const payload = await body(request)
         const linkId = String(payload.linkId ?? '')
         if (!linkId) return json(response, 400, { error: 'linkId_required' })
         if (typeof payload.bodyHtml !== 'string' || payload.bodyHtml.trim() === '') return json(response, 400, { error: 'gmail_html_unsupported' })
-        const gmail = await inventory()
+        const gmail = await inventory(true)
         if (!gmail.server || !gmail.tools.createDraft) return json(response, 503, { error: 'gmail_draft_unavailable' })
-        const args = { link_id: linkId, ...draftArguments(payload) }
-        return json(response, 200, await runtime.request('mcpServer/tool/call', { server: gmail.server, threadId: await connectorThread(args.link_id), tool: gmail.tools.createDraft, arguments: args }))
-      } catch (error) { return json(response, 502, { error: 'gmail_draft_create_failed', detail: errorMessage(error) }) }
+        const args = await draftArgs(payload, gmail, 'create')
+        const threadId = await connectorThread(linkId)
+        providerWriteStarted = true
+        return json(response, 200, await runtime.request('mcpServer/tool/call', { server: gmail.server, threadId, tool: gmail.tools.createDraft, arguments: args }))
+      } catch (error) { return json(response, (error as { code?: string })?.code === 'gmail_invalid_arguments' ? 400 : 502, { error: 'gmail_draft_create_failed', detail: errorMessage(error), providerWriteStarted }) }
     }
     if (request.method === 'POST' && url.pathname === '/v1/connectors/gmail/drafts/list') {
       try {
@@ -583,6 +580,7 @@ export function createAgentServer(runtime: AgentRuntime, options: { bindings?: C
       }
     }
     if (request.method === 'POST' && url.pathname === '/v1/connectors/gmail/drafts/update') {
+      let providerWriteStarted = false
       try {
         const payload = await body(request)
         const linkId = String(payload.linkId ?? '')
@@ -590,7 +588,7 @@ export function createAgentServer(runtime: AgentRuntime, options: { bindings?: C
         if (!linkId) return json(response, 400, { error: 'linkId_required' })
         if (!draftId) return json(response, 400, { error: 'draftId_required' })
         if (payload.preserveContent !== true && (typeof payload.bodyHtml !== 'string' || payload.bodyHtml.trim() === '')) return json(response, 400, { error: 'gmail_html_unsupported' })
-        const gmail = await inventory()
+        const gmail = await inventory(true)
         if (!gmail.server || !gmail.tools.updateDraft) return json(response, 503, { error: 'gmail_draft_update_unavailable' })
         const partial: Record<string, string> = {}
         if (payload.preserveContent === true) {
@@ -602,9 +600,12 @@ export function createAgentServer(runtime: AgentRuntime, options: { bindings?: C
           }
           if (!Object.keys(partial).length) return json(response, 400, { error: 'draft_headers_required' })
         }
-        const args = { link_id: linkId, draft_id: draftId, ...(payload.preserveContent === true ? partial : draftArguments(payload)) }
-        return json(response, 200, await runtime.request('mcpServer/tool/call', { server: gmail.server, threadId: await connectorThread(args.link_id), tool: gmail.tools.updateDraft, arguments: args }))
-      } catch (error) { return json(response, 502, { error: 'gmail_draft_update_failed', detail: errorMessage(error) }) }
+        const args = payload.preserveContent === true ? { link_id: linkId, draft_id: draftId, ...partial } : await draftArgs(payload, gmail, 'update')
+        assertToolArguments(gmail.tools.updateDraft, args, gmail.contracts?.[gmail.tools.updateDraft])
+        const threadId = await connectorThread(linkId)
+        providerWriteStarted = true
+        return json(response, 200, await runtime.request('mcpServer/tool/call', { server: gmail.server, threadId, tool: gmail.tools.updateDraft, arguments: args }))
+      } catch (error) { return json(response, (error as { code?: string })?.code === 'gmail_invalid_arguments' ? 400 : 502, { error: 'gmail_draft_update_failed', detail: errorMessage(error), providerWriteStarted }) }
     }
     if (request.method === 'POST' && url.pathname === '/v1/connectors/gmail/drafts/discard') {
       try {
@@ -622,9 +623,10 @@ export function createAgentServer(runtime: AgentRuntime, options: { bindings?: C
     if (request.method === 'POST' && url.pathname === '/v1/connectors/gmail/drafts/send') {
       try {
         const payload = await body(request)
-        const gmail = await inventory()
+        const gmail = await inventory(true)
         if (!gmail.server || !gmail.tools.sendDraft) return json(response, 503, { error: 'gmail_draft_send_unavailable' })
         const args = { link_id: String(payload.linkId ?? ''), draft_id: String(payload.draftId ?? '') }
+        assertToolArguments(gmail.tools.sendDraft, args, gmail.contracts?.[gmail.tools.sendDraft])
         return json(response, 200, await runtime.request('mcpServer/tool/call', { server: gmail.server, threadId: await connectorThread(args.link_id), tool: gmail.tools.sendDraft, arguments: args }))
       } catch (error) { return json(response, 502, { error: 'gmail_draft_send_failed', detail: errorMessage(error) }) }
     }

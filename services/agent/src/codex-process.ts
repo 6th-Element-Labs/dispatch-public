@@ -1,3 +1,5 @@
+import { readGmailInventory } from './gmail-inventory.js'
+import { assertGmailCompatibility } from './gmail-contract.js'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import readline from 'node:readline'
 import { existsSync } from 'node:fs'
@@ -5,6 +7,7 @@ import { dirname, join, isAbsolute } from 'node:path'
 import { JsonLineRpc, type RpcMessage } from './json-line-rpc.js'
 import { ConnectorAuthRecovery, isRevokedConnectorToken } from './connector-auth.js'
 import { CodexRuntimeManager, UPDATE_INTERVAL_MS, UPDATE_RETRY_MS, type RuntimeRelease, type RuntimeUpdateStatus, type RuntimeUpdater } from './codex-runtime.js'
+import { httpProcessArgs, httpThreadParams } from './codex-transport.js'
 
 const INITIAL_RESTART_DELAY_MS = 500
 const MAX_RESTART_DELAY_MS = 30_000
@@ -70,13 +73,13 @@ export class CodexProcess {
     return this.#restartDelayMs
   }
 
-  async #launch(): Promise<void> {
+  async #launch(transportArgs?: string[]): Promise<void> {
     this.#launching = true
     const env = { ...globalThis.process.env }
     delete env.DISPATCH_PARENT_PID
     const tools = join(dirname(this.#command), '..', 'codex-path')
     if (isAbsolute(this.#command) && existsSync(tools)) env.PATH = `${tools}:${env.PATH ?? ''}`
-    const process = spawn(this.#command, ['app-server'], { stdio: ['pipe', 'pipe', 'pipe'], env })
+    const process = spawn(this.#command, ['app-server', ...(transportArgs ?? [])], { stdio: ['pipe', 'pipe', 'pipe'], env })
     const rpc = new JsonLineRpc(process.stdin)
     let terminated = false
     this.#process = process
@@ -103,6 +106,7 @@ export class CodexProcess {
       rpc.rejectAll(reason)
       if (this.#process !== process || this.#closed || this.#replacing) return
       this.#lastError = reason.message
+      this.#startedOnce = true
       this.#listeners.forEach((listener) => listener({ method: 'dispatch/appServerDisconnected', params: { reason: reason.message } }))
       const delay = this.#restartDelayMs
       this.#restartDelayMs = Math.min(this.#restartDelayMs * 2, MAX_RESTART_DELAY_MS)
@@ -127,13 +131,25 @@ export class CodexProcess {
         clientInfo: { name: 'dispatch', title: 'Dispatch', version: '0.1.10' },
         capabilities: { mcpServerOpenaiFormElicitation: true },
       })
+      rpc.notify('initialized', {})
+      if (!transportArgs) {
+        const config = await rpc.request('config/read', { includeLayers: false })
+        const args = httpProcessArgs(config, this.#manager?.status.version)
+        if (args.length) {
+          // No owner can use this child until ready() resolves. Replace it before
+          // accepting work, so thread/start and turn/start share one provider.
+          terminated = true
+          await this.#stopChild()
+          if (!this.#closed) await this.#launch(args)
+          return
+        }
+      }
     } catch (error) {
       handleFailure(error instanceof Error ? error : new Error(String(error)))
       if (!process.killed) process.kill('SIGTERM')
       this.#launching = false
       throw error
     }
-    rpc.notify('initialized', {})
     this.#lastError = null
     this.#lastWarning = null
     this.#launching = false
@@ -199,6 +215,12 @@ export class CodexProcess {
       this.#command = release.command
       try {
         await this.#launch()
+        const gmail = readGmailInventory(await this.#auth.call('mcpServerStatus/list', { cursor: null, limit: 100, detail: 'toolsAndAuthOnly' }))
+        if (gmail.available) {
+          assertGmailCompatibility(gmail.contracts ?? {}, gmail.tools)
+          const auth = await this.#auth.call('getAuthStatus', { includeToken: false, refreshToken: false })
+          if (!auth || typeof auth !== 'object' || !('authMethod' in auth)) throw new Error('Codex runtime no longer supports attachment upload authorization')
+        }
         await this.#manager!.activated(release)
       } catch (error) {
         await this.#stopChild()
@@ -219,6 +241,11 @@ export class CodexProcess {
     try {
       await this.ready()
       if (!this.#rpc) throw new Error('Codex App Server transport is unavailable')
+      if (method === 'thread/start' || method === 'thread/resume') {
+        const cwd = params && typeof params === 'object' && 'cwd' in params && typeof params.cwd === 'string' ? params.cwd : undefined
+        const config = await this.#auth.call('config/read', { cwd, includeLayers: false })
+        params = httpThreadParams(params, config, this.#manager?.status.version)
+      }
       return await this.#auth.call(method, params)
     } finally { this.#pendingRequests-- }
   }

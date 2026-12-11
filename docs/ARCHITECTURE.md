@@ -32,6 +32,14 @@ Browser or Tauri WebKit
 
 ### Mail
 
+The Gmail adapter accepts both MIME payload responses and normalized connector
+emails (`from_`, recipient arrays, `labels`, `email_ts`). Agent detects the
+advertised `include_raw_mime` input capability instead of sending the older
+`format` argument to that connector. Full normalized thread reads retrieve MIME
+messages with at most four concurrent reads so HTML, declared charsets, CID
+images and attachment identities remain intact. Provider truncation signals
+remain partial even when fewer than 100 messages were returned.
+
 `dispatch-mail` owns browser-facing conversation, message, and draft view models plus the durable Gmail SQLite index. It calls the agent service's typed Gmail adapter, paginates the Inbox, Unread, Sent, Drafts, Spam, Trash, and archive-query streams for every connector account, atomically replaces each completed account snapshot, removes disconnected accounts, groups messages by account plus Gmail thread ID, and converts Gmail headers and MIME parts into safe view models. It owns All, Unread, and Read filter semantics. An accepted read-state write stays on the index until a later Gmail snapshot reports the same unread value. Demo mail is available only through the explicit development setting. Gmail writes remain guarded by Codex approvals. The six folder lists are indexed. Mail does not serve Sent, Drafts, Archive, Spam, or Trash from a one-page live fetch.
 
 The index bootstraps in the background. Full paginated synchronization runs every six hours, with bounded head refreshes between full scans. Index reads never wait for provider synchronization. The API exposes sync state, timestamps, indexed-message count, draft revisions, and failures. A repeated page token or pagination beyond the safety limit fails the sync instead of truncating it silently.
@@ -41,6 +49,8 @@ On macOS, the Gmail index is stored under `Library/Application Support/Dispatch`
 ### Agent
 
 `dispatch-agent` is the only service that starts and communicates with Codex App Server. It exposes a small HTTP and server-sent-event adapter for account state, installed apps, threads, turns, and streamed items. It does not implement a model loop.
+
+New and resumed OpenAI chats select HTTPS streaming immediately through a `dispatch_openai_http` provider alias scoped to the Dispatch-owned Codex process. Before accepting work, agent reads effective configuration from an initialized child and replaces the idle child with command-line provider overrides when the native OpenAI route is selected. This makes Codex 0.166 provider validation agree for thread creation, resume and turn input. This avoids a long sequence of failed WebSocket attempts before Codex's HTTP fallback. Agent reads effective Codex configuration for the thread's working directory before selecting this route. Explicit custom providers are preserved. The alias retains Codex's native OpenAI provider name, account authentication, backend routes, model catalog, organization/project headers and configured OpenAI base URL; it disables only Responses WebSockets. It does not write global Codex configuration, change permissions, replay a turn or replace the thread identity. The same selection runs after runtime upgrades, rollback and service restarts.
 
 The agent renews a rejected first-party connector login through Codex's supported `account/read` token refresh. Concurrent failures share one refresh, with a 30-second backoff. Only rejected Gmail reads get one retry; sends and draft mutations are never replayed. Agent-driven tool failures also renew the login for subsequent operations without replaying the conversation. Google grant failures and other provider errors remain visible. Dispatch's internal create/update, attachment and conflict-choice tools use explicit per-tool approval for user-authorized unsent editing, including older chats with a `never` approval policy; send and global Codex policies are unchanged.
 
@@ -155,6 +165,8 @@ On startup the shell waits up to five seconds for exiting services to release th
 
 The mail worker persists provider acknowledgments before verification, uses the existing MIME Content-ID marker for uncertain creates, and keeps unconfirmed intents across restarts. An HTTP 5xx can follow a successful write and never authorizes a second create. Known token revocation or rate-limit rejection can retry after recovery; other uncertain creates must first find their original marker. Updates merge only supplied fields with an authoritative remote draft; header-only updates preserve MIME. Cancellation hides the local draft immediately and persists exact-ID cleanup, including when create was in flight. Pending draft saves count as active runtime work, and an idle runtime drain pauses the queue until service resume. Sends never enter this queue.
 
+Typed `gmail_draft_not_found` and `gmail_draft_sent` failures stop automatic draft-save retries, including after restart or wake. The rejected local revision and attachment bytes remain available for correction or explicit Discard; a missing draft never authorizes creating or sending a replacement. Explicitly discarded queue records cannot reopen through failed-send recovery; uncertain send outcomes remain visible and their audit records remain durable. A complete Gmail Drafts list retires an absent draft's completed archive marker atomically with its obsolete index row. Pending folder commands remain protected. Structured Google `RATE_LIMIT_EXCEEDED` errors enter the same durable account backoff as HTTP 429 and other Gmail quota errors; successful email content cannot trigger that backoff.
+
 Draft saves and label actions use separate bounded pools of account workers (four accounts per pool), ordered within each account. Workers select live records and recheck revisions and cancellation after provider reads; an old claim cannot restore a newer or discarded job. Runtime drain stops new claims and counts active action and draft work.
 
 `dispatch_mail.attach_files` supplies an operation UUID that the caller reuses for uncertain retries. Mail persists the append intent and file bytes before any Gmail request, including on queued creation IDs. The same draft worker merges appends with editor fields, preserves unchanged MIME and CID references, and verifies bytes before reporting confirmed files. Pending means durable local acceptance. Successful operation IDs remain with the draft job for retry deduplication.
@@ -200,3 +212,18 @@ draft lists and attachment reads. HTTP provider errors, cancellation and expired
 deadlines are not retried. Create, update, label actions and delivery requests are
 never retried by this transport. Remaining failures identify the route and
 connection code, while retaining the original cause for uncertain-write handling.
+
+
+### Gmail draft input compatibility
+
+Agent selects create and update argument formats independently from each installed
+Gmail tool's input schema. Connectors advertising `body` plus `html_body` receive
+those fields, never the legacy `payload` or `response_fields`. Existing MIME
+connectors retain their multipart route. Empty Cc/Bcc values are forwarded on
+modern updates so clearing a recipient remains an actual change. Modern creates
+retain their stable recovery identity in an HTML comment; mail recognizes both
+that exact marker and the original MIME Content-ID during uncertain-create
+recovery. Known argument-binding rejection retires the unaccepted create intent;
+uncertain writes still require finding their existing draft before any retry.
+
+For modern Gmail attachments the agent service uploads file bytes using Codex authorization and passes the connector its required file objects. Mail verifies replacement drafts, preserves reply identity and checks file hashes before retiring the previous draft. Unsupported inline Content-ID changes fail before writing. Connector compatibility checks run before writes and during runtime updates. Uncertain sends are never retried automatically.

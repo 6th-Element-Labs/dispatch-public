@@ -22,7 +22,7 @@ The macOS Dock icon shows the total number of unread Inbox conversations across 
 
 The queue contains conversations, not duplicate individual messages. A conversation is scoped by Gmail account and Gmail thread ID. Inbox contains only Gmail INBOX members, excluding drafts, spam and trash. All, Unread, and Read filter conversations within the selected mailbox. Unread archived mail remains in Archive and never enters Inbox merely because it is unread.
 
-Selecting a conversation loads the complete Gmail thread with the newest message first. The reader shows the subject on its own row, then the action buttons. A long subject stays on one line and uses an ellipsis. Each message shows sender, address, full date, and time. Repeated quoted history is collapsed by default but remains available through a disclosure.
+Selecting a conversation loads the complete Gmail thread with the newest message first. The reader shows grouped actions above the subject. Earlier messages expand in place. Each message shows sender, address, full date, and time. Repeated quoted history is collapsed by default but remains available through a disclosure.
 
 Selecting an unread Gmail conversation starts a 5-second dwell. If that conversation stays selected, Dispatch marks it read through mail. The row stays unread until mail accepts the command. After mail accepts, the row stays read without Refresh, even if a later thread fetch or Gmail sync still reports unread. Demo conversations do not auto-mark. On the Unread filter, the row leaves the list and the reader stays on that conversation.
 
@@ -102,7 +102,7 @@ failures with a retry, and remains scoped to its original chat when the user cha
 
 Installed Dispatch keeps its Codex runtime current automatically using stable OpenAI releases. Checks run at launch and every six hours while the background agent is running; failed checks retry after fifteen minutes. Downloads are verified before use, activation waits for all Codex work to finish, and failed startup restores the working runtime. Models come from that runtime's account catalog, so new releases need no Dispatch rebuild or separate login. Explicit runtime overrides remain available for pinned installations.
 
-Typing in Search keeps the instant indexed filter. Enter or the adjacent Tabler sparkles button submits a natural-language search to the existing unbound Codex task. The selected account is the search scope; All inboxes searches connected accounts across mail folders. Unsaved drafts must be saved successfully before navigating into search.
+Typing in Search keeps the instant indexed filter. Enter submits a natural-language search to the existing unbound Codex task. The selected account is the search scope; All inboxes searches connected accounts across mail folders. Unsaved drafts must be saved successfully before navigating into search.
 
 Codex uses its installed Gmail tools to search and read candidate messages, then publishes a result list through `dispatch_mail.show_search_results`. The mail service verifies every account/message identity and quoted body passage before returning a projection. Codex supplies relevance judgments; unread status is not treated as evidence that a question is unanswered.
 
@@ -135,7 +135,7 @@ Opening a conversation caches its full message bodies. Offline controls offer Do
 
 ## Current workbench design
 
-`docs/DESIGN.md` defines the current presentation. Mailboxes use a compact icon-and-label rail by default, with expanded and hidden states remembered locally. Compact message rows are the default. Local unsaved copies belong in Drafts; download controls belong in Mail activity. Sent Items confirms successful sending. Utilities use nonmodal panels.
+`docs/DESIGN.md` defines the current presentation. The main window opens with an app rail, folder sidebar, comfortable message rows and a reader. Codex opens on demand. Sidebar, density and panel choices persist locally. Local unsaved copies belong in Drafts; download controls belong in Mail activity. Sent Items confirms successful sending. Utilities use nonmodal panels.
 
 ## Web links
 

@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { randomUUID, createHash } from 'node:crypto'
 import { plainBodyFromMessage } from './draft.js'
 import type { ConversationProjection, DraftProjection } from './model.js'
 import type { DraftSaveJob } from './draft-save-queue.js'
@@ -17,6 +17,10 @@ export interface SendReceipt {
 }
 export interface OfflineDownload { id: string; state: 'running' | 'complete' | 'partial' | 'cancelled' | 'interrupted'; mailbox: string; accountId?: string; total: number; completed: number; errors: string[]; startedAt: string }
 export interface DraftConflictCopy { id: string; accountId: string; draftId: string; local: DraftProjection; remote: DraftProjection; choice: 'keep-local' | 'use-remote'; createdAt: string }
+export interface DraftReplacement {
+  accountId: string; originalId: string; marker: string; source: DraftProjection; target: DraftProjection
+  replacementId?: string; state: 'creating' | 'retiring' | 'complete'
+}
 
 /** Mail alone owns downloaded message bodies and provider send receipts. */
 export class LocalMailStore {
@@ -119,6 +123,49 @@ export class LocalMailStore {
     this.#db.prepare('INSERT OR REPLACE INTO local_state VALUES(?,?)').run(`draft-create:${accountId}:${clientId}`, JSON.stringify(value))
   }
   removeDraftCreate(accountId: string, clientId: string): void { this.#db.prepare('DELETE FROM local_state WHERE key=?').run(`draft-create:${accountId}:${clientId}`) }
+  draftProviderBody(accountId: string, draftId: string): { authored: Pick<DraftProjection, 'bodyMarkdown' | 'bodyHtml' | 'bodyText'>; providerMarkdown: string } | undefined {
+    const row = this.#db.prepare('SELECT payload FROM local_state WHERE key=?').get(`draft-provider-body:${accountId}:${draftId}`)
+    return row ? JSON.parse(String(row.payload)) : undefined
+  }
+  putDraftProviderBody(accountId: string, draftId: string, authored: DraftProjection, providerMarkdown: string): void {
+    const { bodyMarkdown, bodyHtml, bodyText } = authored
+    this.#db.prepare('INSERT OR REPLACE INTO local_state VALUES(?,?)').run(`draft-provider-body:${accountId}:${draftId}`, JSON.stringify({ authored: { bodyMarkdown, bodyHtml, bodyText }, providerMarkdown }))
+  }
+  replacement(accountId: string, draftId: string): DraftReplacement | undefined {
+    const row = this.#db.prepare('SELECT payload FROM local_state WHERE key=?').get(`draft-replacement:${accountId}:${draftId}`)
+    return row ? JSON.parse(String(row.payload)) : undefined
+  }
+  putReplacement(value: DraftReplacement): void {
+    if (value.state === 'complete') {
+      // Gmail message/attachment identities are immutable. Completed aliases
+      // need that baseline, not another full copy of each uploaded file.
+      // Pending/retiring records retain all bytes until readback and cleanup.
+      const compact = (draft: DraftProjection): DraftProjection => ({ ...draft, attachments: draft.attachments.map(file => {
+        if (!file.id || !file.sourceMessageId) return file
+        const { contentBase64: _bytes, ...reference } = file
+        return { ...reference, ...(_bytes === undefined ? {} : { contentSha256: createHash('sha256').update(Buffer.from(_bytes, 'base64')).digest('hex') }) }
+      }) })
+      value = { ...value, source: compact(value.source), target: compact(value.target) }
+    }
+    this.#db.prepare('INSERT OR REPLACE INTO local_state VALUES(?,?)').run(`draft-replacement:${value.accountId}:${value.originalId}`, JSON.stringify(value))
+  }
+  resolveReplacement(accountId: string, draftId: string): { id: string; baseline?: DraftProjection } {
+    const seen = new Set<string>(), chain: DraftReplacement[] = []
+    let id = draftId, baseline: DraftProjection | undefined
+    for (;;) {
+      if (seen.has(id)) throw new Error('Invalid draft replacement chain. Your draft is kept.')
+      seen.add(id)
+      const item = this.replacement(accountId, id)
+      if (item?.state !== 'complete' || !item.replacementId) {
+        // Long editing sessions can replace a file-bearing draft many times.
+        // Flatten old identities rather than imposing a save-count limit.
+        for (const prior of chain) if (prior.replacementId !== id) this.putReplacement({ ...prior, replacementId: id, target: baseline! })
+        return { id, baseline }
+      }
+      chain.push(item)
+      id = item.replacementId; baseline = item.target
+    }
+  }
   cache(conversation: ConversationProjection): string {
     if (!conversation.accountId) throw new Error('A downloaded conversation requires an account')
     const cachedAt = new Date().toISOString()

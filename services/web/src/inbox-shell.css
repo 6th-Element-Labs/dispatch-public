@@ -1,0 +1,176 @@
+/* Keep inbox styles scoped to the main window. */
+html.dispatch-inbox {
+  --ink:light-dark(#1b1c21,#f1f1f3); --mid:light-dark(#5c606a,#bdc1cc); --dim:light-dark(#737782,#a5a6b1);
+  --line:light-dark(#e1e2e7,#42434b); --hair:light-dark(#ededef,#35363e);
+  --paper:light-dark(#fff,#25252a); --frame:light-dark(#fcfcfd,#202025); --rail:light-dark(#f2f3f6,#19191f);
+  --fill:light-dark(#f1f2f5,#36363d); --sel:light-dark(#e8e9ee,#404049); --accent:light-dark(#0874ed,#5aa5ff);
+  --mark:light-dark(#087cff,#2388ff); --paint:light-dark(#edf3fe,#26354f); --washed:light-dark(#e0edff,#253f63);
+  --soft:0 1px 3px #1619270a,0 2px 6px #16192705;
+}
+@media screen {
+.dispatch-inbox #app {
+  color:var(--ink); background:var(--frame); letter-spacing:-.09px; -webkit-font-smoothing:antialiased;
+  font:13px/1.36 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",sans-serif;
+  & .dispatch-window { grid-template-rows:46px minmax(0,1fr); background:var(--frame); }
+  & :where(.inbox-apps,.inbox-list-head,.inbox-chips,.dispatch-rail,.inbox-capsule,.inbox-ask,.dispatch-agent-header) button:where(:not(.btn,.dropdown-item)), & .inbox-bottom-reply {
+    border:none; color:inherit; background:transparent; padding:0; font:inherit;
+  }
+  & button:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+  & button:disabled { opacity:.5; }
+  & .dispatch-toolbar { height:46px; background:var(--frame); border:0; padding:0 14px 0 0; gap:10px; align-items:center; }
+  & .dispatch-toolbar-cluster { padding:0; margin:0; flex:none; border:0; width:auto !important; gap:8px; min-width:0; }
+  & .dispatch-toolbar-messages { width:227px !important; gap:9px; }
+  & .dispatch-toolbar-messages strong { font-size:13px; font-weight:620; }
+  & .inbox-lights { flex:none; width:60px; display:flex; justify-content:center; gap:5px; }
+  & .inbox-lights i { border-radius:50%; width:11px; height:11px; background:#ff6058; box-shadow:inset 0 0 0 1px #0001; }
+  & .inbox-lights i:nth-child(2) { background:#ffbe2f; }
+  & .inbox-lights i:last-child { background:#28c840; }
+  & .dispatch-toolbar .btn { width:25px; height:27px; padding:0; border:0; color:var(--mid); background:none; box-shadow:none; }
+  & .dispatch-toolbar .ti { font-size:17px; }
+  & :is([data-sidebar-options],[data-panel=reader],[data-panel=messages],[data-ai-search],.dispatch-toolbar-messages .dispatch-scope) { display:none; }
+  & .inbox-chips { display:flex; gap:2px; min-width:0; overflow-x:auto; scrollbar-width:none; }
+  & .inbox-dot { display:inline-block; width:6px; height:6px; flex:none; border-radius:50%; }
+  & .inbox-chips button[data-scope] { display:flex; align-items:center; gap:6px; color:var(--mid); height:27px; padding:0 9px; border-radius:7px; font-size:12px; font-weight:500; white-space:nowrap; }
+  & [data-scope] small { font-size:11px; }
+  & [data-scope] small:empty { display:none; }
+  & .inbox-chips button[data-scope]:hover { background:var(--fill); }
+  & .inbox-chips button[data-scope][aria-pressed=true] { color:var(--ink); background:var(--sel); font-weight:600; }
+  & .inbox-chips .ti { font-size:14px; }
+  & .dispatch-toolbar-reader { flex:1 0 172px; justify-content:flex-end; }
+  & .dispatch-toolbar-reader .dispatch-search { margin:0; flex:0 1 clamp(174px,17vw,260px); width:auto; }
+  & .dispatch-search .form-control { font-size:12px; border:0; box-shadow:none; background:var(--fill); border-radius:9px; height:28px; padding:0 34px 0 30px; }
+  & .dispatch-search .input-icon-addon { min-width:31px; width:31px; }
+  & .dispatch-search .ti { font-size:14px; }
+  & .dispatch-search-kbd { font-size:10px; right:6px; background:var(--paper); color:var(--dim); }
+  & .dispatch-toolbar .btn[data-panel=agent] { width:auto; padding:0 5px; color:var(--accent); gap:5px; font-size:12px; font-weight:620; border-radius:8px; }
+  & .dispatch-toolbar .btn[data-panel=agent].active { background:var(--washed); }
+  & .dispatch-toolbar .btn[data-panel=agent] i { font-size:15px; }
+  & .dispatch-workspace { padding:0 6px 6px 0; background:var(--frame); }
+  & .inbox-apps { width:60px; display:flex; flex-direction:column; align-items:center; gap:3px; padding:3px 0 8px; margin-bottom:-6px; background:var(--rail); min-height:0; overflow:auto; }
+  & .inbox-apps button:is([data-work-nav],[data-inbox-mail],[data-appearance],[data-preferences],[data-profile]) { display:flex; flex-flow:column; align-items:center; justify-content:center; gap:2px; font-size:11px; color:var(--mid); width:46px; min-height:46px; border-radius:10px; padding:0; }
+  & .inbox-apps .ti { font-size:20px; }
+  & .inbox-apps button:hover, & .dispatch-rail button:hover { background:var(--fill); }
+  &:not([data-work-mode]) .inbox-apps button[data-inbox-mail], & .inbox-apps button[data-work-nav].active { background:var(--washed); color:var(--accent); }
+  & [data-bottom] { flex:1; }
+  & .inbox-apps button:is([data-preferences],[data-appearance]) { min-height:32px; width:32px; }
+  & .inbox-apps :is([data-preferences],[data-appearance]) i { font-size:16px; }
+  & .inbox-apps button[data-profile] { width:30px; min-height:30px; margin-top:5px; border-radius:50%; background:linear-gradient(145deg,#7598b4,#3d5c78); font-weight:600; color:white; }
+  & .dispatch-rail[data-style] { width:171px; display:flex; flex-direction:column; flex-wrap:nowrap; gap:0; overflow:auto; padding:0 5px 0 10px; border:none; background:transparent; scrollbar-width:thin; }
+  & .dispatch-rail[data-style] button:is(.nav-link,[data-organize],[data-scope],[aria-label="Open tasks"]) {
+    display:flex; align-items:center; flex-flow:row; justify-content:flex-start; gap:9px; position:relative; flex:none; width:100%; min-height:30px; padding:0 9px; border-radius:7px; color:var(--ink); font-size:12.5px; text-align:left;
+  }
+  & .dispatch-rail[data-style] button.active { background:var(--sel); font-weight:650; }
+  & .dispatch-rail[data-style] button i { font-size:15px; color:var(--mid); }
+  & .dispatch-rail[data-style] .active i { color:var(--accent); }
+  & .dispatch-rail .dispatch-mailbox-count, & .dispatch-rail [data-scope] small { margin-left:auto; padding:0; position:static; color:var(--dim); background:transparent; font-size:11px; font-weight:500; }
+  & .dispatch-rail .dispatch-mailbox-count-unread { color:var(--ink); font-weight:680; }
+  & .dispatch-rail[data-style] button.inbox-compose { display:flex; flex:none; justify-content:center; align-items:center; color:#fff; gap:6px; height:33px; margin:2px 0 0; border-radius:18px; font-size:12px; font-weight:620; background:#087cff; box-shadow:var(--soft); }
+  & .dispatch-rail[data-style] button.inbox-compose i { color:inherit; }
+  & .dispatch-rail[data-style] button.inbox-compose:hover { background:#0068dc; }
+  & .inbox-compose kbd { padding:1px 4px; font-size:10px; background:#fff3; border:none; color:white; }
+  & :is(.dispatch-rail,.inbox-tags) h4 { font-size:11px; line-height:15px; letter-spacing:.7px; font-weight:500; text-transform:uppercase; color:var(--dim); margin:20px 8px 5px; }
+  & .dispatch-rail-spacer { display:none; }
+  & .inbox-accounts { margin-top:auto; padding-bottom:6px; }
+  & .inbox-accounts .inbox-dot { margin:0 4px; }
+  & .inbox-accounts [data-scope] span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  & .dispatch-rail [data-scope][aria-pressed=true] { background:var(--sel); }
+  & :is([data-organize],[data-label]) i.ti-circle-filled { font-size:11px !important; margin:0 2px; }
+  & :is([data-organize=Customers],[data-label=Customers]) i.ti-circle-filled { color:#f39a36 !important; }
+  & :is([data-organize=Finance],[data-label=Finance]) i.ti-circle-filled { color:#9b70ed !important; }
+  & :is([data-organize=Travel],[data-label=Travel]) i.ti-circle-filled { color:#22b5a7 !important; }
+  & :is(.dispatch-messages,.dispatch-reader,.dispatch-agent).card { background:var(--paper); border:1px solid var(--line) !important; border-radius:12px !important; box-shadow:none; overflow:hidden; color:var(--ink); }
+  & .dispatch-divider { background:transparent; }
+  & .dispatch-divider i, & .dispatch-divider:not(:hover,:active,:focus-visible)::after { display:none; }
+  & .dispatch-divider:is(:hover,:active,:focus-visible)::after { left:2px; width:2px; background:var(--accent); }
+  & .dispatch-messages { grid-template-rows:auto auto auto minmax(0,1fr) auto auto auto; }
+  & .inbox-list-head { display:flex; gap:2px; align-items:center; padding:10px 11px 10px 14px; }
+  & .inbox-list-head > div { min-width:0; flex:1; }
+  & .inbox-list-head .dispatch-folder { width:100%; display:block; position:relative; }
+  & .inbox-list-head button[data-folder-toggle] { padding:0; margin:0; max-width:100%; height:auto; min-height:0; border:none; }
+  & .inbox-list-head [data-folder-toggle] i { display:none; }
+  & .dispatch-folder-title { font-size:16.5px; font-weight:670; letter-spacing:-.6px; line-height:22px; color:var(--ink); margin:0; }
+  & [data-inbox-subtitle] { font-size:11px; line-height:16px; color:var(--dim); margin:0; }
+  & .inbox-list-head > button[aria-label] { width:27px; height:27px; color:var(--mid); box-shadow:none; border:0; border-radius:6px; background:none; display:grid; place-items:center; }
+  & .inbox-list-head > button[aria-label]:hover { background:var(--fill); }
+  & .inbox-list-head > button[aria-label] i { font-size:17px; }
+  & .dispatch-mail-tabs { grid-row:2; height:29px; border:none; gap:1px; padding:3px; margin:0 11px 8px; background:var(--fill); border-radius:9px; }
+  & .dispatch-mail-tab { padding:0; flex:1; justify-content:center; font-size:11.5px; font-weight:450; border:0; border-radius:6px; color:var(--mid); background:none; }
+  & .dispatch-mail-tab.active { background:var(--paper); color:var(--ink); box-shadow:0 1px 3px #1112; font-weight:620; }
+  & .dispatch-mail-tab::after { display:none; }
+  & [data-tab-count] { color:var(--accent); margin-left:3px; }
+  & .dispatch-search-status { grid-row:3; }
+  & .dispatch-message-list { grid-row:4; padding:0; overscroll-behavior:contain; scrollbar-width:thin; }
+  & .dispatch-message-list .dispatch-message { grid-template-columns:26px minmax(0,1fr); align-items:start; position:relative; gap:9px; padding:7px 12px 6px 14px; margin:0; border:none; background:transparent; color:var(--ink); border-radius:0 !important; flex:none; }
+  & .dispatch-message-list .dispatch-message::after { content:''; position:absolute; inset:auto 12px 0 47px; height:1px; background:var(--hair); }
+  & .dispatch-message-list .dispatch-message:hover { background:var(--fill); }
+  & .dispatch-message-list .dispatch-message.active { background:var(--paint); color:var(--ink); box-shadow:inset 3px 0 var(--mark); }
+  & :is(.dispatch-thread-message,.dispatch-message) .avatar { border-radius:50%; width:26px; height:26px; margin-top:2px; background:linear-gradient(145deg,color-mix(in srgb,var(--avatar,#0078ed),white 32%),var(--avatar,#0078ed) 75%) !important; color:white !important; font-size:11px; font-weight:670; box-shadow:none; }
+  & .dispatch-message .avatar-status { inset:-2px auto auto -3px; width:8px; height:8px; background:var(--mark) !important; box-shadow:0 0 0 2px var(--paper); }
+  & .dispatch-message-top { display:flex; gap:4px; align-items:center; height:18px; color:var(--dim); }
+  & .dispatch-message-top strong { flex:1; font-size:12.5px; font-weight:530; line-height:18px; color:var(--ink); letter-spacing:-.2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  & .dispatch-message-list .dispatch-message b { display:block; font-size:12.5px; font-weight:420; line-height:18px; white-space:nowrap; text-overflow:ellipsis; color:var(--ink); margin:0; }
+  & .dispatch-message-list .dispatch-message-unread :is(strong,b) { font-weight:690; }
+  & .dispatch-message time { color:var(--dim); font-size:11px; opacity:1; }
+  & .dispatch-message .dispatch-attachment-indicator { color:var(--dim) !important; font-size:10px; gap:1px; }
+  & .dispatch-message .dispatch-attachment-indicator i { font-size:12px; }
+  & .dispatch-message .dispatch-attachment-indicator:has(i) { white-space:nowrap; }
+  & .ti-star-filled { color:#f4a024; }
+  & .dispatch-message-list .dispatch-message small { display:block; line-height:18px; color:var(--mid); font-size:11.5px; margin:0; white-space:nowrap; text-overflow:ellipsis; }
+  & .dispatch-message-account { display:flex; align-items:center; gap:5px; font-size:11px; line-height:16px; color:var(--dim); margin:0; }
+  & [data-mail-reconnect] { grid-row:6; }
+  & .dispatch-mail-activity { grid-row:7; display:flex; gap:2px; align-items:center; border-color:var(--hair); padding:2px 8px; }
+  & .dispatch-activity-status { flex:1; min-width:0; }
+  & .dispatch-mail-activity .btn { height:25px; width:auto; padding:0 4px; border:none; box-shadow:none; }
+  & .dispatch-mail-activity .btn i { font-size:15px; }
+  & .dispatch-mail-activity [data-activity-toggle] > span:first-of-type { display:none; }
+  & .dispatch-mail-activity .dispatch-sync { font-size:11px; min-width:0; }
+  & .dispatch-sync-dot { width:6px; height:6px; }
+  & .dispatch-activity-popover { max-width:calc(100% - 12px); left:6px; }
+}
+.dispatch-inbox.dispatch-compact #app .dispatch-message-list .dispatch-message { grid-template-columns:minmax(0,1fr); padding-block:6px; }
+.dispatch-inbox.dispatch-compact #app .dispatch-message:not(.dispatch-search-match) small { display:none; }
+}
+
+@media screen {
+/* The Mac title bar overlays the webview. Leave room for its real controls. */
+.dispatch-native.dispatch-inbox #app .dispatch-toolbar-messages { padding-left:84px; }
+.dispatch-inbox #app {
+  & .dispatch-message .avatar-status { position:absolute; border-radius:50%; border:0; }
+  & .inbox-star { font-style:normal; font-size:14px; color:#f4a024; line-height:1; }
+  & [data-star] .inbox-star { font-size:18px; }
+  & :is([data-organize],[data-label]) i.ti-circle-filled { width:9px; height:9px; margin:0 3px; border-radius:50%; background:currentColor; }
+  & .dispatch-toolbar .dispatch-panel-controls { border:0; box-shadow:none; }
+  & .dispatch-toolbar .dispatch-search input { min-height:0; }
+  & .dispatch-toolbar .dispatch-toolbar-messages { justify-content:flex-start; gap:6px; }
+  & .dispatch-thread-message .dispatch-thread-files-toggle { align-self:flex-start; padding:0 0 7px; margin:0; }
+  & .inbox-file { display:flex; background:var(--frame); border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+  & .inbox-file button.dispatch-thread-attachment { flex:1; border:0; border-radius:0; min-height:52px; }
+  & .inbox-file button.dispatch-thread-attachment:hover { background:var(--fill); }
+  & .inbox-file .dispatch-attachment-preview-toggle { padding:0 8px; color:var(--mid); }
+  & .inbox-file img { width:36px; height:36px; grid-row:1/3; object-fit:cover; border-radius:5px; }
+  & .inbox-file .badge[data-format=PDF] { background:#f54b41 !important; color:white !important; }
+  & .dispatch-attachment-previews:empty { display:none; }
+  & .dispatch-thread-message .dispatch-thread-files { margin:0 0 12px; }
+  & .dispatch-draft .card-footer .dispatch-draft-field { flex:1; min-width:155px; width:auto; gap:6px; }
+  & .dispatch-draft .card-footer .dispatch-draft-title { width:auto; max-width:46%; justify-content:flex-end; font-size:12px; }
+  & .dispatch-draft .card-footer [data-draft-heading] { display:none; }
+  & .dispatch-draft .card-footer .dispatch-draft-label { min-width:32px; width:auto; }
+  & .dispatch-draft .card-footer .form-select { font-size:12px; color:var(--mid); }
+  & .dispatch-draft-header-actions [data-pop-out-draft] { margin-left:auto !important; }
+  & .dispatch-draft .dispatch-draft-header-actions { margin-left:0; width:100%; }
+  & .dispatch-draft-collapsed .dispatch-draft-header-actions { width:auto; margin-left:auto; }
+  & [data-draft-body] { display:flex; flex-direction:column; }
+  & .dispatch-draft-history { margin-top:auto; padding-top:12px; padding-bottom:12px; border-top:1px solid var(--hair); }
+  & .dispatch-draft-collapsed.dispatch-composing > .dispatch-reader-header { display:none; }
+  & .dispatch-sync [data-mail-source] { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  & [data-activity-toggle] [data-send-status] { font-size:10.5px; }
+  & .dispatch-activity-popover { max-height:calc(100% - 54px); overflow:auto; overflow-wrap:anywhere; }
+  & .dispatch-agent-user .dispatch-chat-bubble { background:var(--paint); color:var(--ink); border:0; border-radius:14px; }
+  &.inbox-agent-visible .dispatch-agent-heading i { color:var(--accent); }
+  & .dispatch-agent > footer .dispatch-prompt textarea { background:transparent; }
+  & .dispatch-multi .inbox-capsule:first-of-type { display:none; }
+  & .dispatch-multi .inbox-ask { display:none; }
+  & .dispatch-thread-message:has(.dispatch-thread-files:not([hidden])) .dispatch-thread-attachments { display:none; }
+}
+.dispatch-inbox[data-bs-theme=dark] #app [data-appearance] i::before { content:"\eb30"; }
+}
